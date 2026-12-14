@@ -261,24 +261,27 @@ struct ZiplineHomeView: View {
                 UserDefaults.standard.set(false, forKey: ZipReminderScheduler.pendingOpenKey)
                 showDailyChallenge = true
             }
-            .onOpenURL { url in
-                guard url.scheme == "zipline" else { return }
+            .onOpenURL(perform: handleDeepLink)
+        }
+    }
 
-                switch url.host ?? "" {
-                case "daily":
-                    showDailyChallenge = true
-                case "play":
-                    showDailyChallenge = false
-                    showSettings = false
-                    showNewPuzzleSheet = false
-                    creationRoute = nil
-                    if model.isComplete {
-                        model.generateNewPuzzle()
-                    }
-                default:
-                    break
-                }
-            }
+    private func handleDeepLink(_ url: URL) {
+        guard url.scheme == "zipline" else { return }
+
+        let destination = url.host ?? ""
+        if destination == "daily" {
+            showDailyChallenge = true
+            return
+        }
+
+        guard destination == "play" else { return }
+        showDailyChallenge = false
+        showSettings = false
+        showNewPuzzleSheet = false
+        creationRoute = nil
+
+        if model.isComplete {
+            model.generateNewPuzzle()
         }
     }
 
