@@ -43,33 +43,40 @@ struct ZipSolverRegression {
         label: String
     ) throws {
         guard metrics.workerCount >= 1, !metrics.workerTraces.isEmpty else {
-            throw Failure(message: "(label): worker exploration trace is missing.")
+            throw Failure(message: "\(label): worker exploration trace is missing.")
         }
 
         if metrics.mode == .sequential && metrics.workerCount != 1 {
-            throw Failure(message: "(label): sequential mode must report exactly one worker.")
+            throw Failure(message: "\(label): sequential mode must report exactly one worker.")
         }
 
-        let workerIDs = metrics.workerTraces.map(.workerIndex)
+        let workerIDs = metrics.workerTraces.map { $0.workerIndex }
         guard Set(workerIDs).count == workerIDs.count else {
-            throw Failure(message: "(label): worker identifiers are not unique.")
+            throw Failure(message: "\(label): worker identifiers are not unique.")
         }
 
-        guard metrics.workerTraces.contains(where: .isWinner) else {
-            throw Failure(message: "(label): no winning worker was identified.")
+        guard metrics.workerTraces.contains(where: { $0.isWinner }) else {
+            throw Failure(message: "\(label): no winning worker was identified.")
         }
 
         for worker in metrics.workerTraces {
             for frame in worker.frames {
                 guard frame.count <= puzzle.cellCount,
-                      frame.allSatisfy({ (0..<puzzle.size).contains($0.row) && (0..<puzzle.size).contains($0.column) }) else {
-                    throw Failure(message: "(label): worker (worker.workerIndex) produced an invalid trace frame.")
+                      frame.allSatisfy({
+                          (0..<puzzle.size).contains($0.row) &&
+                          (0..<puzzle.size).contains($0.column)
+                      }) else {
+                    throw Failure(
+                        message: "\(label): worker \(worker.workerIndex) produced an invalid trace frame."
+                    )
                 }
 
                 for (first, second) in zip(frame, frame.dropFirst()) {
                     guard first.isAdjacent(to: second),
                           !puzzle.walls.contains(ZipWall(first, second)) else {
-                        throw Failure(message: "(label): worker (worker.workerIndex) trace crosses a wall or jumps cells.")
+                        throw Failure(
+                            message: "\(label): worker \(worker.workerIndex) trace crosses a wall or jumps cells."
+                        )
                     }
                 }
             }
