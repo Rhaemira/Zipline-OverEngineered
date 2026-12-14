@@ -5,6 +5,7 @@ struct ZipSolverRegression {
     static func main() async throws {
         try validateGameplayParity()
         try validateHintFastPath()
+        try validateWorkerCountParity()
 
         var checked = 0
 
@@ -38,6 +39,12 @@ struct ZipSolverRegression {
         }
 
         print("Passed: \(checked) generated puzzles; both solver modes returned valid complete routes.")
+    }
+
+    private static func validateWorkerCountParity() throws {
+        guard ZipWorkerPool.workerCount == 4 else {
+            throw Failure(message: "workers: parallel mode must use exactly four logical workers.")
+        }
     }
 
     private static func validateGameplayParity() throws {

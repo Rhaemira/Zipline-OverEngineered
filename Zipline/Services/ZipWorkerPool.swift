@@ -10,12 +10,10 @@ import Foundation
 
 nonisolated enum ZipWorkerPool {
 
-    /// Exact number of concurrent workers used by the pool.
-    /// Caps fan-out to four logical processors without oversubscribing
-    /// single-core environments.
-    static var workerCount: Int {
-        max(1, min(ProcessInfo.processInfo.activeProcessorCount, 4))
-    }
+    /// Android parity: parallel solving always uses four logical workers.
+    /// The OS scheduler distributes these independent CPU-bound tasks across
+    /// the device's available cores, just as Android's four-worker pool does.
+    static let workerCount = 4
 
     /// Runs `operation` over `items` using at most `maxWorkers` concurrent tasks
     /// in a Swift Concurrency `TaskGroup`, guaranteeing execution off the main actor.
