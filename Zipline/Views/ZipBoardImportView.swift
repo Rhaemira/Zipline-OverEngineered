@@ -8,8 +8,21 @@ import PhotosUI
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import CoreTransferable
 
 // MARK: - Import
+
+private struct ZipPhotoFileTransfer: Transferable {
+    let data: Data
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .image) { received in
+            ZipPhotoFileTransfer(
+                data: try Data(contentsOf: received.file, options: [.mappedIfSafe])
+            )
+        }
+    }
+}
 
 struct ZipBoardImportView: View {
 
@@ -75,12 +88,27 @@ struct ZipBoardImportView: View {
 
                 Task {
                     do {
-                        if let data = try await item.loadTransferable(type: Data.self),
-                           !data.isEmpty {
-                            await load(data)
-                        } else {
+                        // Photo providers may expose either raw bytes or a file
+                        // representation. Try both, since some compatibility
+                        // providers reject Data transfer but allow file transfer.
+                        var photoData: Data?
+                        do {
+                            photoData = try await item.loadTransferable(type: Data.self)
+                        } catch {
+                            photoData = nil
+                        }
+
+                        if photoData?.isEmpty != false {
+                            let fileTransfer = try await item.loadTransferable(
+                                type: ZipPhotoFileTransfer.self
+                            )
+                            photoData = fileTransfer?.data
+                        }
+
+                        guard let data = photoData, !data.isEmpty else {
                             throw ZipBoardRecognitionError.invalidImage
                         }
+                        await load(data)
                     } catch {
                         errorMessage = "This photo provider did not return readable image data. Use Browse Files… and select the original picture from your device storage. (\(error.localizedDescription))"
                     }
