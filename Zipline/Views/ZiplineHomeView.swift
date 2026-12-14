@@ -239,6 +239,7 @@ struct ZiplineHomeView: View {
             }
             .onAppear {
                 model.updateAccent(settings.accent)
+                model.setLiveActivityEnabled(settings.liveActivityEnabled)
                 ZipWidgetBridge.publishAccent(settings.accent)
                 if UserDefaults.standard.bool(forKey: ZipReminderScheduler.pendingOpenKey) {
                     UserDefaults.standard.set(false, forKey: ZipReminderScheduler.pendingOpenKey)
@@ -249,6 +250,9 @@ struct ZiplineHomeView: View {
                 model.updateAccent(newValue)
                 ZipWidgetBridge.publishAccent(newValue)
             }
+            .onChange(of: settings.liveActivityEnabled) { _, enabled in
+                model.setLiveActivityEnabled(enabled)
+            }
             .onChange(of: scenePhase) { _, newPhase in
                 guard newPhase == .active else { return }
                 Task { await model.dailyChallenges.loadToday() }
@@ -258,8 +262,22 @@ struct ZiplineHomeView: View {
                 showDailyChallenge = true
             }
             .onOpenURL { url in
-                guard url.scheme == "zipline", url.host == "daily" else { return }
-                showDailyChallenge = true
+                guard url.scheme == "zipline" else { return }
+
+                switch url.host ?? "" {
+                case "daily":
+                    showDailyChallenge = true
+                case "play":
+                    showDailyChallenge = false
+                    showSettings = false
+                    showNewPuzzleSheet = false
+                    creationRoute = nil
+                    if model.isComplete {
+                        model.generateNewPuzzle()
+                    }
+                default:
+                    break
+                }
             }
         }
     }
@@ -450,44 +468,94 @@ struct ZiplineHomeView: View {
     @ViewBuilder
     private var hintBanner: some View {
         if model.isShowingSolution {
-            HStack(spacing: 10) {
-                if model.isSolvingSolution {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text("Solving puzzle…")
-                        .font(.subheadline.weight(.medium))
-                } else if let metrics = model.solveMetrics {
-                    Image(systemName: metrics.mode == .parallel ? "bolt.fill" : "clock.arrow.circlepath")
-                        .foregroundStyle(settings.accent.color)
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(spacing: 10) {
+                    if model.isSolvingSolution {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Solving puzzle…")
+                            .font(.subheadline.weight(.medium))
+                    } else if let metrics = model.solveMetrics {
+                        Image(systemName: metrics.mode == .parallel ? "bolt.fill" : "clock.arrow.circlepath")
+                            .foregroundStyle(settings.accent.color)
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("\(metrics.mode.rawValue) (\(metrics.workerCount) \(metrics.workerCount == 1 ? "worker" : "workers")) · \(metrics.formattedDuration)")
-                            .font(.subheadline.weight(.semibold))
-                            .monospacedDigit()
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(metrics.mode.rawValue) (\(metrics.workerCount) \(metrics.workerCount == 1 ? "worker" : "workers")) · \(metrics.formattedDuration)")
+                                .font(.subheadline.weight(.semibold))
+                                .monospacedDigit()
 
-                        Text("\(metrics.nodesExplored) nodes explored")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
+                            Text("\(metrics.nodesExplored) nodes explored")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if model.canReplaySolution {
+                        Button {
+                            model.replaySolution()
+                        } label: {
+                            Image(systemName: "arrow.counterclockwise")
+                                .font(.caption.weight(.bold))
+                                .padding(7)
+                                .background(settings.accent.color.opacity(0.13), in: Circle())
+                                .foregroundStyle(settings.accent.color)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Replay solution")
+                    }
+
+                    Button {
+                        model.solutionSpeed = model.solutionSpeed.next
+                    } label: {
+                        Text(model.solutionSpeed.rawValue)
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(settings.accent.color.opacity(0.16), in: Capsule())
+                            .foregroundStyle(settings.accent.color)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Playback speed \(model.solutionSpeed.rawValue)")
+                }
+
+                if let metrics = model.solveMetrics, !metrics.workerTraces.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 7) {
+                            ForEach(metrics.workerTraces, id: \.workerIndex) { trace in
+                                let tint = trace.isWinner
+                                    ? settings.accent.color
+                                    : Color(
+                                        hue: Double(trace.workerIndex % 8) / 8.0,
+                                        saturation: 0.72,
+                                        brightness: 0.92
+                                    )
+
+                                HStack(spacing: 5) {
+                                    Circle()
+                                        .fill(tint)
+                                        .frame(width: 7, height: 7)
+                                    Text("W\(trace.workerIndex + 1) · \(trace.nodesExplored)")
+                                        .font(.system(size: 10, weight: .semibold, design: .rounded))
+                                        .monospacedDigit()
+                                    if trace.isWinner {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 9, weight: .bold))
+                                    }
+                                }
+                                .foregroundStyle(tint)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 5)
+                                .background(tint.opacity(0.11), in: Capsule())
+                                .accessibilityLabel(
+                                    "Worker \(trace.workerIndex + 1), \(trace.nodesExplored) nodes\(trace.isWinner ? ", winning worker" : "")"
+                                )
+                            }
+                        }
                     }
                 }
-
-                Spacer(minLength: 6)
-
-                Button {
-                    model.solutionSpeed = model.solutionSpeed.next
-                } label: {
-                    Text(model.solutionSpeed.rawValue)
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(
-                            settings.accent.color.opacity(0.16),
-                            in: Capsule()
-                        )
-                        .foregroundStyle(settings.accent.color)
-                }
-                .buttonStyle(.plain)
             }
             .padding(12)
             .background(

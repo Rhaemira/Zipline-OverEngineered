@@ -2,15 +2,17 @@
 
 ## Widget families
 
-`ZiplineDailyWidget` is included in the `ZiplineWidgets` extension alongside the existing Live Activity.
+The `ZiplineWidgets` extension provides three Home Screen widgets alongside the native Live Activity:
 
-- Home Screen: small, medium, and large Daily Zip widgets. The large layout adds current/best streak and completion totals.
-- Lock Screen: circular streak, rectangular daily challenge, and inline puzzle-number variants.
-- Deep link: widgets open `zipline://daily` and route into the Daily Challenge screen.
+- **Daily Zip** — small, medium, and large Home Screen layouts, plus circular, rectangular, and inline Lock Screen accessories.
+- **Quick Play** — compact Home Screen shortcut. It opens the Daily Challenge until today's route is complete, then changes to a regular Quick Play entry point.
+- **Stats Arena** — medium and large Home Screen layouts showing the daily puzzle, current streak, lifetime solved count, and best time, with separate Daily and Quick Play links.
 
-The extension reads a deliberately small Codable snapshot and the selected accent color from the App Group. Accent changes in Settings are mirrored into the widget without exposing the app’s full puzzle history. It does not access the app's private defaults domain, open the puzzle cache, or regenerate the full board. If the app has never been launched, the widget still has a date-derived puzzle number and difficulty/size schedule; streak data appears after the app first publishes its snapshot.
+The extension reads a deliberately small Codable daily snapshot, a compact statistics snapshot, and the selected accent color from the App Group. Accent changes in Settings are mirrored into every widget. It does not access the app's private defaults domain, open the puzzle cache, or regenerate the full board. The statistics snapshot contains only the solved count and best-time summary. Stats Arena uses the Android selection rule: prefer the 6×6 Medium-with-walls record, then fall back to the fastest recorded best time.
 
-WidgetKit controls the actual refresh cadence. Zipline requests a refresh after the next midnight in `America/Los_Angeles`, but iOS may defer timeline work according to its widget budget and device conditions. The widget is a glanceable summary, not a second-by-second clock.
+Daily Zip and Quick Play use the Pacific date identity. Quick Play opens `zipline://daily` until the current challenge has been completed; after that, it opens `zipline://play`. Stats Arena exposes both destinations. The app handles these URLs in its home view.
+
+WidgetKit controls the actual refresh cadence. Zipline requests a refresh after the next midnight in `America/Los_Angeles`, and the app also asks WidgetKit to reload the affected timelines after puzzle completions, statistics changes, and accent changes. iOS may still defer timeline work according to its widget budget and device conditions. Widgets are glanceable summaries, not second-by-second clocks.
 
 ## App Group signing
 

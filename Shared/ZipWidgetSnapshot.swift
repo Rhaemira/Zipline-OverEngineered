@@ -24,3 +24,12 @@ nonisolated struct ZipWidgetSnapshot: Codable, Equatable, Sendable {
         lastCompletionDateKey == dateKey
     }
 }
+
+
+/// Compact summary used by the Stats Arena widget.
+nonisolated struct ZipWidgetStatsSnapshot: Codable, Equatable, Sendable {
+    static let storageKey = "zip.widget.stats.snapshot.v1"
+
+    let solvedCount: Int
+    let bestTimeSeconds: Double?
+}

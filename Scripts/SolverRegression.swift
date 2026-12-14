@@ -28,11 +28,52 @@ struct ZipSolverRegression {
 
                 try validate(sequential.solution, for: puzzle, label: "sequential")
                 try validate(parallel.solution, for: puzzle, label: "parallel")
+                try validateTraces(sequential.metrics, for: puzzle, label: "sequential")
+                try validateTraces(parallel.metrics, for: puzzle, label: "parallel")
                 checked += 1
             }
         }
 
         print("Passed: \(checked) generated puzzles; both solver modes returned valid complete routes.")
+    }
+
+    private static func validateTraces(
+        _ metrics: ZipSolveMetrics,
+        for puzzle: ZipPuzzle,
+        label: String
+    ) throws {
+        guard metrics.workerCount >= 1, !metrics.workerTraces.isEmpty else {
+            throw Failure(message: "(label): worker exploration trace is missing.")
+        }
+
+        if metrics.mode == .sequential && metrics.workerCount != 1 {
+            throw Failure(message: "(label): sequential mode must report exactly one worker.")
+        }
+
+        let workerIDs = metrics.workerTraces.map(.workerIndex)
+        guard Set(workerIDs).count == workerIDs.count else {
+            throw Failure(message: "(label): worker identifiers are not unique.")
+        }
+
+        guard metrics.workerTraces.contains(where: .isWinner) else {
+            throw Failure(message: "(label): no winning worker was identified.")
+        }
+
+        for worker in metrics.workerTraces {
+            for frame in worker.frames {
+                guard frame.count <= puzzle.cellCount,
+                      frame.allSatisfy({ (0..<puzzle.size).contains($0.row) && (0..<puzzle.size).contains($0.column) }) else {
+                    throw Failure(message: "(label): worker (worker.workerIndex) produced an invalid trace frame.")
+                }
+
+                for (first, second) in zip(frame, frame.dropFirst()) {
+                    guard first.isAdjacent(to: second),
+                          !puzzle.walls.contains(ZipWall(first, second)) else {
+                        throw Failure(message: "(label): worker (worker.workerIndex) trace crosses a wall or jumps cells.")
+                    }
+                }
+            }
+        }
     }
 
     private static func validate(

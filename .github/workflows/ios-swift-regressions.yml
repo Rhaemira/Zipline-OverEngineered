@@ -1,0 +1,29 @@
+name: iOS Swift regressions
+
+on:
+  push:
+    branches:
+      - main
+      - "sync/**"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  regressions:
+    name: Solver, daily, and widget regressions
+    runs-on: ubuntu-latest
+    container: swift:6.2
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Verify solver and worker traces
+        run: bash Scripts/verify-solver.sh
+
+      - name: Verify daily challenge identity
+        run: bash Scripts/verify-daily-challenge.sh
+
+      - name: Verify widget snapshots
+        run: bash Scripts/verify-widget-snapshot.sh

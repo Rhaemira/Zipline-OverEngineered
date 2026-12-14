@@ -22,6 +22,7 @@ struct ZipBoardDrawing {
     var showsHead = false
     var allMarkersFilled = false
     var showsEdgeHandles = false
+    var workerTraces: [ZipWorkerTrace] = []
 
     var hintCells: [GridPoint] = []
     var hintTarget: GridPoint?
@@ -137,6 +138,29 @@ struct ZipBoardDrawing {
                 style: StrokeStyle(
                     lineWidth: max(4, cell * 0.11),
                     lineCap: .round
+                )
+            )
+        }
+
+        // Parallel worker exploration, drawn underneath the final route.
+        for trace in workerTraces {
+            guard let frame = trace.frames.last, frame.count > 1 else { continue }
+            var tracePath = Path()
+            tracePath.move(to: center(of: frame[0], cell: cell))
+            for point in frame.dropFirst() {
+                tracePath.addLine(to: center(of: point, cell: cell))
+            }
+
+            let hue = Double(trace.workerIndex % 8) / 8.0
+            let color = Color(hue: hue, saturation: 0.72, brightness: 0.96)
+            context.stroke(
+                tracePath,
+                with: .color(color.opacity(trace.isWinner ? 0.30 : 0.43)),
+                style: StrokeStyle(
+                    lineWidth: max(2, cell * 0.085),
+                    lineCap: .round,
+                    lineJoin: .round,
+                    dash: [cell * 0.16, cell * 0.12]
                 )
             )
         }

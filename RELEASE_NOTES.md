@@ -22,3 +22,14 @@
 The solver, daily generation, and widget/calendar regression scripts pass. All Swift sources pass syntax parsing; Xcode project and plist files pass structural validation.
 
 A complete iOS app + extension build and simulator/device UI pass still needs to be run in Xcode. App Group signing must be enabled for both targets in the Apple Developer account used to sign the app; see `WIDGETS_AND_NOTIFICATIONS.md`.
+
+
+## Android feature-parity refresh
+
+- Added bounded per-worker exploration traces to both solver modes, including winner identification and per-worker node counts; the board displays the workers' explored paths.
+- Added Replay Solution so the computed winning route can be replayed without running the solver a second time.
+- Added the optional Live Puzzle Activity preference, persisted with the other settings and synchronized immediately when enabled or disabled.
+- Added the Quick Play and Stats Arena WidgetKit widgets alongside Daily Zip and the existing Live Activity.
+- Added daily-aware widget deep links: Quick Play opens the Daily Challenge until it is complete, then starts a new regular puzzle; Stats Arena links to both Daily and Quick Play.
+- Published a compact App Group statistics snapshot. Stats Arena uses the same best-time selection rule as Android: prefer 6×6 Medium with walls, then fall back to the fastest recorded best time.
+- Expanded widget and solver regression checks, and added a Swift regression workflow for pull requests.

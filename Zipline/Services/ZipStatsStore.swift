@@ -28,6 +28,7 @@ final class ZipStatsStore {
 
         solvedCount = defaults.integer(forKey: Self.solvedKey)
         bestTimes = defaults.dictionary(forKey: Self.bestKey) as? [String: Double] ?? [:]
+        publishWidgetStats()
     }
 
     nonisolated static func key(
@@ -62,15 +63,18 @@ final class ZipStatsStore {
         let previous = bestTimes[key]
 
         guard isEligibleForBest else {
+            publishWidgetStats()
             return Outcome(isNewBest: false, best: previous)
         }
 
         if previous == nil || time < previous! {
             bestTimes[key] = time
             UserDefaults.standard.set(bestTimes, forKey: Self.bestKey)
+            publishWidgetStats()
             return Outcome(isNewBest: true, best: time)
         }
 
+        publishWidgetStats()
         return Outcome(isNewBest: false, best: previous)
     }
 
@@ -80,5 +84,15 @@ final class ZipStatsStore {
 
         UserDefaults.standard.removeObject(forKey: Self.solvedKey)
         UserDefaults.standard.removeObject(forKey: Self.bestKey)
+        publishWidgetStats()
+    }
+
+    private func publishWidgetStats() {
+        let preferred = bestTime(size: 6, difficulty: .medium, hasWalls: true)
+        let best = preferred ?? bestTimes.values.min()
+        ZipWidgetBridge.publishStats(
+            solvedCount: solvedCount,
+            bestTimeSeconds: best
+        )
     }
 }

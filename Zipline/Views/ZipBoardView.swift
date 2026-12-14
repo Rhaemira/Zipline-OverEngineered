@@ -74,6 +74,9 @@ struct ZipBoardView: View {
                         )
 
                         drawing.route = model.displayedRoute
+                        drawing.workerTraces = model.isShowingSolution
+                            ? (model.solveMetrics?.workerTraces ?? [])
+                            : []
                         drawing.rainbow = model.isShowingSolution
                         drawing.showsHead = !model.isShowingSolution
                         drawing.allMarkersFilled = model.isShowingSolution || model.isComplete
