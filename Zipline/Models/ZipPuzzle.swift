@@ -428,6 +428,20 @@ nonisolated struct ZipGame: Sendable {
             return .backtracked
         }
 
+        // Match Android's corner-cut gesture: moving diagonally onto the
+        // cell two steps behind rewinds the last two cells.
+        if path.count > 2,
+           path[path.count - 3] == point,
+           let last = path.last,
+           abs(last.row - point.row) == 1,
+           abs(last.column - point.column) == 1 {
+            let removedLast = path.removeLast()
+            visitedCells.remove(removedLast)
+            let removedPrevious = path.removeLast()
+            visitedCells.remove(removedPrevious)
+            return .backtracked
+        }
+
         guard let last = path.last else {
             guard puzzle.number(at: point) == 1 else {
                 return .rejected
@@ -444,8 +458,19 @@ nonisolated struct ZipGame: Sendable {
             return .rejected
         }
 
-        if let number = puzzle.number(at: point),
-           number != nextCheckpoint {
+        let number = puzzle.number(at: point)
+        let finalCheckpoint = puzzle.checkpoints.count
+        let completesBoard = path.count + 1 == puzzle.cellCount
+
+        // The last checkpoint is only enterable when it fills the final cell.
+        // Conversely, the final cell must be the last numbered checkpoint.
+        if number == finalCheckpoint && !completesBoard {
+            return .rejected
+        }
+        if completesBoard && number != finalCheckpoint {
+            return .rejected
+        }
+        if let number, number != nextCheckpoint {
             return .rejected
         }
 

@@ -24,6 +24,9 @@ struct ZipBoardDrawing {
     var showsEdgeHandles = false
     var workerTraces: [ZipWorkerTrace] = []
     var workerTraceStart: Double?
+    var workerRaceProgress: Double = 1
+    var workerRevealBlend: Double = 1
+    var routeProgress: Double?
 
     var hintCells: [GridPoint] = []
     var hintTarget: GridPoint?
@@ -143,58 +146,142 @@ struct ZipBoardDrawing {
             )
         }
 
-        // Parallel worker exploration, drawn underneath the final route.
-        // Each worker replays its recorded search frames once, then holds its final path.
-        for trace in workerTraces {
-            guard !trace.frames.isEmpty else { continue }
+        // Independent, color-coded maze explorers. Their heads interpolate
+        // between recorded search frames so they visibly walk rather than jump.
+        if workerRevealBlend < 0.99 {
+            for trace in workerTraces {
+                let frames = trace.frames
+                guard let firstFrame = frames.first,
+                      let firstPoint = firstFrame.first else { continue }
 
-            let frame: [GridPoint]
-            if let workerTraceStart {
-                let elapsed = max(0, time - workerTraceStart)
-                let frameIndex = min(
-                    trace.frames.count - 1,
-                    Int(elapsed * 12)
+                let cursor = min(
+                    Double(max(0, frames.count - 1)),
+                    max(0, workerRaceProgress) * Double(max(0, frames.count - 1))
                 )
-                frame = trace.frames[frameIndex]
-            } else {
-                frame = trace.frames[trace.frames.count - 1]
-            }
+                let frameIndex = min(frames.count - 1, Int(cursor))
+                let nextIndex = min(frameIndex + 1, frames.count - 1)
+                let frameFraction = CGFloat(cursor - Double(frameIndex))
+                let frame = frames[frameIndex]
+                let nextFrame = frames[nextIndex]
+                guard let head = frame.last else { continue }
 
-            guard frame.count > 1 else { continue }
-            var tracePath = Path()
-            tracePath.move(to: center(of: frame[0], cell: cell))
-            for point in frame.dropFirst() {
-                tracePath.addLine(to: center(of: point, cell: cell))
-            }
+                let workerColor = Self.workerColors[
+                    trace.workerIndex % Self.workerColors.count
+                ]
+                let workerAlpha = trace.isWinner ? 1.0 : (1.0 - workerRevealBlend)
+                guard workerAlpha > 0.02 else { continue }
 
-            let hue = Double(trace.workerIndex % 8) / 8.0
-            let color = Color(hue: hue, saturation: 0.72, brightness: 0.96)
-            context.stroke(
-                tracePath,
-                with: .color(color.opacity(trace.isWinner ? 0.30 : 0.43)),
-                style: StrokeStyle(
-                    lineWidth: max(2, cell * 0.085),
-                    lineCap: .round,
-                    lineJoin: .round,
-                    dash: [cell * 0.16, cell * 0.12]
+                let laneShift = (
+                    CGFloat(trace.workerIndex) -
+                    (CGFloat(workerTraces.count - 1) * 0.5)
+                ) * cell * 0.07
+
+                func shiftedCenter(_ point: GridPoint) -> CGPoint {
+                    let pointCenter = center(of: point, cell: cell)
+                    return CGPoint(
+                        x: pointCenter.x + laneShift,
+                        y: pointCenter.y + laneShift * 0.6
+                    )
+                }
+
+                let headA = shiftedCenter(head)
+                let nextPoint = nextFrame.last ?? head
+                let headB = shiftedCenter(nextPoint)
+                let adjacentMove = head == nextPoint || head.isAdjacent(to: nextPoint)
+                let animatedHead: CGPoint
+                if adjacentMove {
+                    animatedHead = CGPoint(
+                        x: headA.x + (headB.x - headA.x) * frameFraction,
+                        y: headA.y + (headB.y - headA.y) * frameFraction
+                    )
+                } else {
+                    animatedHead = frameFraction < 0.5 ? headA : headB
+                }
+
+                var tracePath = Path()
+                tracePath.move(to: shiftedCenter(firstPoint))
+                for point in frame.dropFirst() {
+                    tracePath.addLine(to: shiftedCenter(point))
+                }
+                if adjacentMove,
+                   nextFrame.count > frame.count,
+                   frameFraction > 0.01 {
+                    tracePath.addLine(to: animatedHead)
+                }
+
+                context.stroke(
+                    tracePath,
+                    with: .color(workerColor.opacity(0.22 * workerAlpha)),
+                    style: StrokeStyle(
+                        lineWidth: cell * 0.24,
+                        lineCap: .round,
+                        lineJoin: .round
+                    )
                 )
-            )
+                context.stroke(
+                    tracePath,
+                    with: .color(workerColor.opacity(0.92 * workerAlpha)),
+                    style: StrokeStyle(
+                        lineWidth: max(2, cell * 0.11),
+                        lineCap: .round,
+                        lineJoin: .round
+                    )
+                )
+
+                var direction = CGPoint(x: headB.x - headA.x, y: headB.y - headA.y)
+                if hypot(direction.x, direction.y) < 0.001, frame.count > 1 {
+                    let previous = shiftedCenter(frame[frame.count - 2])
+                    direction = CGPoint(x: headA.x - previous.x, y: headA.y - previous.y)
+                }
+
+                drawWorker(
+                    &context,
+                    at: animatedHead,
+                    direction: direction,
+                    color: workerColor,
+                    workerNumber: trace.workerIndex + 1,
+                    cell: cell,
+                    alpha: workerAlpha
+                )
+            }
         }
 
-        // Route
-        if route.count > 1 {
+        // Winning route: the parallel explorer trails fade out first, then
+        // the winning route is revealed. Without worker traces, reveal one
+        // cell at a time like Android's single-route playback.
+        let routeAlpha = workerTraces.isEmpty ? 1.0 : workerRevealBlend
+        let requestedProgress = routeProgress ?? Double(route.count)
+        let clampedProgress = min(Double(route.count), max(0, requestedProgress))
+        let wholeCount = min(route.count, Int(clampedProgress))
+        let fraction = CGFloat(clampedProgress - Double(wholeCount))
+
+        if route.count > 1, wholeCount >= 1, routeAlpha > 0.01 {
+            let hasPartialSegment = wholeCount < route.count && fraction > 0.001
+
             if rainbow {
-                for index in 0..<(route.count - 1) {
+                let segmentCount = max(0, wholeCount - 1) + (hasPartialSegment ? 1 : 0)
+                for index in 0..<segmentCount {
+                    let start = center(of: route[index], cell: cell)
+                    let end: CGPoint
+                    if index + 1 < wholeCount {
+                        end = center(of: route[index + 1], cell: cell)
+                    } else {
+                        let next = center(of: route[wholeCount], cell: cell)
+                        end = CGPoint(
+                            x: start.x + (next.x - start.x) * fraction,
+                            y: start.y + (next.y - start.y) * fraction
+                        )
+                    }
+
                     var segment = Path()
-                    segment.move(to: center(of: route[index], cell: cell))
-                    segment.addLine(to: center(of: route[index + 1], cell: cell))
-
-                    let hue = Double(index) / Double(route.count) * 0.86
-
+                    segment.move(to: start)
+                    segment.addLine(to: end)
+                    let hue = Double(index) / Double(max(1, route.count)) * 0.86
                     context.stroke(
                         segment,
                         with: .color(
                             Color(hue: hue, saturation: 0.72, brightness: 1.0)
+                                .opacity(routeAlpha)
                         ),
                         style: StrokeStyle(
                             lineWidth: max(5, cell * 0.2),
@@ -207,13 +294,24 @@ struct ZipBoardDrawing {
                 var path = Path()
                 path.move(to: center(of: route[0], cell: cell))
 
-                for point in route.dropFirst() {
-                    path.addLine(to: center(of: point, cell: cell))
+                if wholeCount > 1 {
+                    for point in route[1..<wholeCount] {
+                        path.addLine(to: center(of: point, cell: cell))
+                    }
+                }
+
+                if hasPartialSegment {
+                    let start = center(of: route[wholeCount - 1], cell: cell)
+                    let next = center(of: route[wholeCount], cell: cell)
+                    path.addLine(to: CGPoint(
+                        x: start.x + (next.x - start.x) * fraction,
+                        y: start.y + (next.y - start.y) * fraction
+                    ))
                 }
 
                 context.stroke(
                     path,
-                    with: .color(palette.accent.opacity(0.28)),
+                    with: .color(palette.accent.opacity(0.28 * routeAlpha)),
                     style: StrokeStyle(
                         lineWidth: cell * 0.38,
                         lineCap: .round,
@@ -223,7 +321,7 @@ struct ZipBoardDrawing {
 
                 context.stroke(
                     path,
-                    with: .color(palette.accent),
+                    with: .color(palette.accent.opacity(routeAlpha)),
                     style: StrokeStyle(
                         lineWidth: cell * 0.19,
                         lineCap: .round,
@@ -233,7 +331,7 @@ struct ZipBoardDrawing {
 
                 context.stroke(
                     path,
-                    with: .color(Color.white.opacity(0.35)),
+                    with: .color(Color.white.opacity(0.35 * routeAlpha)),
                     style: StrokeStyle(
                         lineWidth: cell * 0.05,
                         lineCap: .round,
@@ -378,6 +476,87 @@ struct ZipBoardDrawing {
     }
 
     // MARK: - Pieces
+
+    private static let workerColors: [Color] = [
+        Color(red: 6.0 / 255, green: 182.0 / 255, blue: 212.0 / 255),  // cyan
+        Color(red: 245.0 / 255, green: 158.0 / 255, blue: 11.0 / 255), // amber
+        Color(red: 236.0 / 255, green: 72.0 / 255, blue: 153.0 / 255), // rose
+        Color(red: 16.0 / 255, green: 185.0 / 255, blue: 129.0 / 255)  // emerald
+    ]
+
+    private func drawWorker(
+        _ context: inout GraphicsContext,
+        at position: CGPoint,
+        direction: CGPoint,
+        color: Color,
+        workerNumber: Int,
+        cell: CGFloat,
+        alpha: Double
+    ) {
+        let radius = cell * 0.19
+        let halo = Path(ellipseIn: CGRect(
+            x: position.x - radius * 1.45,
+            y: position.y - radius * 1.45,
+            width: radius * 2.9,
+            height: radius * 2.9
+        ))
+        context.fill(halo, with: .color(color.opacity(0.28 * alpha)))
+
+        let face = Path(ellipseIn: CGRect(
+            x: position.x - radius,
+            y: position.y - radius,
+            width: radius * 2,
+            height: radius * 2
+        ))
+        context.fill(face, with: .color(Color.white.opacity(alpha)))
+        context.stroke(
+            face,
+            with: .color(color.opacity(alpha)),
+            lineWidth: max(2, cell * 0.045)
+        )
+
+        let length = hypot(direction.x, direction.y)
+        let forward = length > 0.001
+            ? CGPoint(x: direction.x / length, y: direction.y / length)
+            : CGPoint(x: 0, y: 1)
+        let sideways = CGPoint(x: -forward.y, y: forward.x)
+        let eyeRadius = radius * 0.16
+
+        for sign: CGFloat in [-1, 1] {
+            let eye = CGPoint(
+                x: position.x + forward.x * radius * 0.28 + sideways.x * radius * 0.36 * sign,
+                y: position.y + forward.y * radius * 0.28 + sideways.y * radius * 0.36 * sign
+            )
+            context.fill(
+                Path(ellipseIn: CGRect(
+                    x: eye.x - eyeRadius,
+                    y: eye.y - eyeRadius,
+                    width: eyeRadius * 2,
+                    height: eyeRadius * 2
+                )),
+                with: .color(color.opacity(alpha))
+            )
+        }
+
+        let badgeRadius = radius * 0.56
+        let badgeCenter = CGPoint(
+            x: position.x + radius * 0.72,
+            y: position.y - radius * 0.72
+        )
+        let badge = Path(ellipseIn: CGRect(
+            x: badgeCenter.x - badgeRadius,
+            y: badgeCenter.y - badgeRadius,
+            width: badgeRadius * 2,
+            height: badgeRadius * 2
+        ))
+        context.fill(badge, with: .color(color.opacity(alpha)))
+        context.draw(
+            Text("\(workerNumber)")
+                .font(.system(size: max(6, badgeRadius * 1.25), weight: .bold, design: .rounded))
+                .foregroundColor(.white),
+            at: badgeCenter
+        )
+    }
 
     private func drawHandle(
         _ context: inout GraphicsContext,

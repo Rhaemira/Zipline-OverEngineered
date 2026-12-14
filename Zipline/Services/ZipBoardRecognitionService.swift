@@ -84,7 +84,15 @@ nonisolated enum ZipBoardRecognitionService {
         if let gridMatch = detectGridQuad(in: image) {
             return gridMatch.quad
         }
-        return detectRectangleQuad(in: image)
+        if let rectangle = detectRectangleQuad(in: image) {
+            return rectangle
+        }
+
+        // Match Android's practical fallback: return a centered square crop
+        // instead of failing completely. The alignment editor remains editable.
+        return ZipQuad.centeredSquare(
+            imageSize: CGSize(width: image.width, height: image.height)
+        )
     }
 
     /// Detects an axis-aligned square puzzle grid directly from 2D edge projections
@@ -796,6 +804,22 @@ nonisolated enum ZipBoardRecognitionService {
                     }
                 }
 
+                // Android's offline 12×16 template classifier runs first.
+                // This keeps number reading functional when the host OCR framework
+                // is absent or only partially implemented (as on some iDroid builds).
+                if let isolated {
+                    let offlineReads = classifyGlyphOffline(
+                        isolated,
+                        maxNumber: maxNumber
+                    ).map {
+                        NumberCandidate(
+                            number: $0.number,
+                            confidence: $0.confidence * 0.96
+                        )
+                    }
+                    record(offlineReads, weight: 1.0, topology: nil)
+                }
+
                 // Primary pass: fast recognition on sharp 2× upscaled glyph
                 if let isolated {
                     if let fastReads = try? readSingleCell(
@@ -984,6 +1008,224 @@ nonisolated enum ZipBoardRecognitionService {
         return mult
     }
 
+
+    // MARK: - Offline glyph recognition
+
+    /// Template-based recognition mirrors the Android implementation and does
+    /// not require Vision or an on-device OCR model.
+    private static func classifyGlyphOffline(
+        _ extracted: ZipIsolatedGlyph,
+        maxNumber: Int
+    ) -> [NumberCandidate] {
+        let components = extracted.components
+        guard !components.isEmpty, components.count <= 2 else { return [] }
+
+        let componentScores = components.enumerated().map { index, component in
+            classifySingleComponent(
+                component,
+                holes: extracted.topology.componentHoles.indices.contains(index)
+                    ? extracted.topology.componentHoles[index] : [],
+                centerY: extracted.topology.componentCenterY.indices.contains(index)
+                    ? extracted.topology.componentCenterY[index] : 0.5
+            )
+        }
+
+        var candidates: [NumberCandidate] = []
+
+        if components.count == 1 {
+            for item in componentScores[0] where item.digit >= 1 && item.digit <= maxNumber {
+                guard item.score >= 0.35 else { continue }
+                let boosted = item.score * shapeMultiplier(
+                    for: item.digit,
+                    topology: extracted.topology
+                )
+                candidates.append(NumberCandidate(number: item.digit, confidence: boosted))
+            }
+        } else {
+            let first = components[0]
+            let second = components[1]
+            let firstHeight = first.maxY - first.minY + 1
+            let secondHeight = second.maxY - second.minY + 1
+            let heightRatio = Double(min(firstHeight, secondHeight)) /
+                Double(max(1, max(firstHeight, secondHeight)))
+
+            // Two connected components are treated as a two-digit checkpoint
+            // only when their glyph heights are reasonably consistent.
+            guard heightRatio >= 0.55 else { return [] }
+
+            for left in componentScores[0].prefix(3) where (1...6).contains(left.digit) {
+                for right in componentScores[1].prefix(3) {
+                    let number = left.digit * 10 + right.digit
+                    guard (10...maxNumber).contains(number) else { continue }
+                    let confidence = sqrt(left.score * right.score) *
+                        shapeMultiplier(for: number, topology: extracted.topology)
+                    if confidence >= 0.35 {
+                        candidates.append(
+                            NumberCandidate(number: number, confidence: confidence)
+                        )
+                    }
+                }
+            }
+        }
+
+        return candidates.sorted { $0.confidence > $1.confidence }
+    }
+
+    private static func classifySingleComponent(
+        _ component: ZipGlyphComponent,
+        holes: [ZipHoleInfo],
+        centerY: Double
+    ) -> [(digit: Int, score: Float)] {
+        let componentWidth = max(1, component.maxX - component.minX + 1)
+        let componentHeight = max(1, component.maxY - component.minY + 1)
+        let aspect = Double(componentWidth) / Double(componentHeight)
+
+        // Normalize into the same 12×16 grid used by Android.
+        let gridWidth = 12
+        let gridHeight = 16
+        var grid = [Float](repeating: 0, count: gridWidth * gridHeight)
+
+        for index in 0..<component.count {
+            let normalizedX = (Float(component.xs[index] - component.minX) + 0.5) /
+                Float(componentWidth) * Float(gridWidth)
+            let normalizedY = (Float(component.ys[index] - component.minY) + 0.5) /
+                Float(componentHeight) * Float(gridHeight)
+            let x = min(gridWidth - 1, max(0, Int(normalizedX)))
+            let y = min(gridHeight - 1, max(0, Int(normalizedY)))
+            grid[y * gridWidth + x] = 1
+        }
+
+        // Fill small holes introduced by upscaling sparse, low-resolution glyphs.
+        if componentWidth < gridWidth || componentHeight < gridHeight {
+            var mask = [Bool](repeating: false, count: componentWidth * componentHeight)
+            for index in 0..<component.count {
+                let x = component.xs[index] - component.minX
+                let y = component.ys[index] - component.minY
+                mask[y * componentWidth + x] = true
+            }
+
+            for y in 0..<gridHeight {
+                let sourceY = min(
+                    componentHeight - 1,
+                    max(0, Int(((Double(y) + 0.5) / Double(gridHeight) * Double(componentHeight))))
+                )
+                for x in 0..<gridWidth {
+                    let sourceX = min(
+                        componentWidth - 1,
+                        max(0, Int(((Double(x) + 0.5) / Double(gridWidth) * Double(componentWidth))))
+                    )
+                    if mask[sourceY * componentWidth + sourceX] {
+                        grid[y * gridWidth + x] = 1
+                    }
+                }
+            }
+        }
+
+        // A soft 3×3 dilation makes matching tolerant of minor stroke-width shifts.
+        var soft = [Float](repeating: 0, count: gridWidth * gridHeight)
+        for y in 0..<gridHeight {
+            for x in 0..<gridWidth {
+                var best = grid[y * gridWidth + x]
+                for dy in -1...1 {
+                    let neighborY = y + dy
+                    guard (0..<gridHeight).contains(neighborY) else { continue }
+                    for dx in -1...1 {
+                        let neighborX = x + dx
+                        guard (0..<gridWidth).contains(neighborX) else { continue }
+                        let weight: Float = dx == 0 && dy == 0 ? 1 : 0.45
+                        best = max(best, grid[neighborY * gridWidth + neighborX] * weight)
+                    }
+                }
+                soft[y * gridWidth + x] = best
+            }
+        }
+
+        var ranked: [(digit: Int, score: Float)] = []
+        ranked.reserveCapacity(10)
+
+        for digit in 0...9 {
+            guard digitTemplateRows.indices.contains(digit) else { continue }
+            let bestCosine = digitTemplates[digit]
+                .map { cosineSimilarity(soft, $0) }
+                .max() ?? 0
+
+            var structural: Float = 1
+            switch digit {
+            case 1:
+                if aspect < 0.48 && holes.isEmpty {
+                    structural *= 1.18
+                } else if aspect < 0.62 && holes.isEmpty {
+                    structural *= 1.08
+                } else if aspect > 0.72 {
+                    structural *= 0.55
+                } else {
+                    structural *= 0.90
+                }
+            case 0:
+                structural *= holes.count == 1 &&
+                    holes[0].centerY >= 0.38 && holes[0].centerY <= 0.62 &&
+                    holes[0].heightRatio >= 0.45 ? 1.18 : 0.45
+            case 6:
+                if holes.count == 1 {
+                    if holes[0].centerY > 0.54 {
+                        structural *= 1.22
+                    } else if holes[0].centerY < 0.45 {
+                        structural *= 0.25
+                    } else {
+                        structural *= 0.70
+                    }
+                } else if holes.isEmpty && centerY > 0.505 {
+                    structural *= 1.05
+                } else {
+                    structural *= 0.70
+                }
+            case 9:
+                if holes.count == 1 {
+                    if holes[0].centerY < 0.46 {
+                        structural *= 1.22
+                    } else if holes[0].centerY > 0.55 {
+                        structural *= 0.25
+                    } else {
+                        structural *= 0.70
+                    }
+                } else if holes.isEmpty && centerY < 0.495 {
+                    structural *= 1.05
+                } else {
+                    structural *= 0.70
+                }
+            case 8:
+                structural *= holes.count == 2 ? 1.24 : 0.58
+            case 4:
+                structural *= holes.count <= 1 && aspect >= 0.48 ? 1.04 : 0.60
+            default:
+                structural *= holes.isEmpty && aspect >= 0.42 ? 1.05 : 0.68
+            }
+
+            ranked.append((
+                digit: digit,
+                score: min(1.35, max(0, bestCosine * structural))
+            ))
+        }
+
+        return ranked.sorted { $0.score > $1.score }
+    }
+
+    private static func cosineSimilarity(_ first: [Float], _ second: [Float]) -> Float {
+        guard first.count == second.count else { return 0 }
+        var dot: Float = 0
+        var normFirst: Float = 0
+        var normSecond: Float = 0
+
+        for index in first.indices {
+            dot += first[index] * second[index]
+            normFirst += first[index] * first[index]
+            normSecond += second[index] * second[index]
+        }
+
+        let denominator = sqrt(normFirst) * sqrt(normSecond)
+        return denominator > 0.000001 ? dot / denominator : 0
+    }
+
     private static func readSingleCell(
         in image: CGImage,
         customWords: [String],
@@ -1087,6 +1329,165 @@ nonisolated enum ZipBoardRecognitionService {
         }
 
         return (assignedCellForNumber.mapValues(\.cell), hadConflict)
+    }
+
+
+    /// Two handwritten geometric variants per digit, copied from the Android
+    /// offline recognizer so both clients classify the same checkpoint shapes.
+    private static let digitTemplateRows: [[[String]]] = [
+        [
+            [
+                "...######...", "..########..", ".###....###.", "###......###",
+                "##........##", "##........##", "##........##", "##........##",
+                "##........##", "##........##", "##........##", "##........##",
+                "###......###", ".###....###.", "..########..", "...######..."
+            ],
+            [
+                "....####....", "..########..", ".##......##.", "##........##",
+                "##........##", "##........##", "##........##", "##........##",
+                "##........##", "##........##", "##........##", "##........##",
+                "##........##", ".##......##.", "..########..", "....####...."
+            ]
+        ],
+        [
+            [
+                ".....#####..", "...#######..", "..########..", ".####..###..",
+                ".......###..", ".......###..", ".......###..", ".......###..",
+                ".......###..", ".......###..", ".......###..", ".......###..",
+                ".......###..", "...########.", "...########.", "............"
+            ],
+            [
+                "....#####...", "..#######...", "#########...", ".....####...",
+                ".....####...", ".....####...", ".....####...", ".....####...",
+                ".....####...", ".....####...", ".....####...", ".....####...",
+                ".....####...", ".....####...", ".....####...", ".....####..."
+            ]
+        ],
+        [
+            [
+                "..#######...", ".#########..", "###.....###.", "##.......##.",
+                ".........##.", "........###.", ".......###..", "......###...",
+                ".....###....", "....###.....", "...###......", "..###.......",
+                ".###........", "###########.", "###########.", "............"
+            ],
+            [
+                "...######...", ".#########..", "##.......##.", ".........##.",
+                ".........##.", "........##..", ".......###..", ".....####...",
+                "....###.....", "...###......", "..###.......", ".###........",
+                "##..........", "###########.", "###########.", "............"
+            ]
+        ],
+        [
+            [
+                "..#######...", ".#########..", "##......###.", ".........##.",
+                "........###.", ".....#####..", ".....######.", "........###.",
+                ".........##.", ".........##.", ".........##.", "##.......##.",
+                "###.....###.", ".#########..", "..#######...", "............"
+            ],
+            [
+                ".#########..", ".#########..", ".......###..", "......###...",
+                ".....###....", "....#####...", ".....#####..", "........###.",
+                ".........##.", ".........##.", ".........##.", "##.......##.",
+                "###.....###.", ".#########..", "..#######...", "............"
+            ]
+        ],
+        [
+            [
+                "......####..", ".....#####..", "....######..", "...###.###..",
+                "..###..###..", ".###...###..", "###....###..", "##.....###..",
+                "###########.", "###########.", ".......###..", ".......###..",
+                ".......###..", ".......###..", ".......###..", "............"
+            ],
+            [
+                ".......###..", "......####..", ".....#####..", "....######..",
+                "...###.###..", "..###..###..", ".###...###..", "###....###..",
+                "###########.", "###########.", ".......###..", ".......###..",
+                ".......###..", ".......###..", ".......###..", "............"
+            ]
+        ],
+        [
+            [
+                ".#########..", ".#########..", ".##.........", ".##.........",
+                ".##.........", ".#######....", ".#########..", "........###.",
+                ".........##.", ".........##.", ".........##.", "##.......##.",
+                "###.....###.", ".#########..", "..#######...", "............"
+            ],
+            [
+                ".########...", ".########...", ".##.........", ".##.........",
+                ".######.....", ".########...", ".......###..", "........##..",
+                "........##..", "........##..", "........##..", "##......##..",
+                "###....###..", ".########...", "..######....", "............"
+            ]
+        ],
+        [
+            [
+                "...######...", "..########..", ".###....###.", "###.........",
+                "##..........", "##..#####...", "##########..", "###.....###.",
+                "##.......##.", "##.......##.", "##.......##.", "##.......##.",
+                "###.....###.", ".#########..", "..#######...", "............"
+            ],
+            [
+                "....#####...", "..#######...", ".###........", "##..........",
+                "##.######...", "#########...", "###....###..", "##......##..",
+                "##......##..", "##......##..", "##......##..", "###....###..",
+                ".########...", "..######....", "............", "............"
+            ]
+        ],
+        [
+            [
+                "###########.", "###########.", "........###.", ".......###..",
+                "......###...", ".....###....", ".....##.....", "....###.....",
+                "...###......", "...###......", "..###.......", "..##........",
+                ".###........", ".###........", ".##.........", "............"
+            ],
+            [
+                "###########.", "###########.", "........##..", ".......###..",
+                ".......##...", "......###...", "......##....", ".....###....",
+                ".....##.....", "....###.....", "....##......", "...###......",
+                "...##.......", "...##.......", "...##.......", "............"
+            ]
+        ],
+        [
+            [
+                "..#######...", ".#########..", "##.......##.", "##.......##.",
+                "##.......##.", ".###...###..", "..#######...", "..#######...",
+                ".###...###..", "##.......##.", "##.......##.", "##.......##.",
+                "##.......##.", ".#########..", "..#######...", "............"
+            ],
+            [
+                "...#####....", ".#########..", "##.......##.", "##.......##.",
+                ".##.....##..", "..#######...", "..#######...", ".##.....##..",
+                "##.......##.", "##.......##.", "##.......##.", "##.......##.",
+                ".#########..", "...######...", "............", "............"
+            ]
+        ],
+        [
+            [
+                "..#######...", ".#########..", "###.....###.", "##.......##.",
+                "##.......##.", "##.......##.", "###.....###.", ".##########.",
+                "..#####..##.", ".........##.", "........###.", "##......###.",
+                "###....###..", ".########...", "..######....", "............"
+            ],
+            [
+                "..######....", ".########...", "###....###..", "##......##..",
+                "##......##..", "##......##..", "###....###..", ".#########..",
+                "..######.##.", "........##..", ".......###..", "......###...",
+                ".######.....", "..####......", "............", "............"
+            ]
+        ]
+    ]
+
+    private static let digitTemplates: [[[Float]]] = digitTemplateRows.map { variants in
+        variants.map { rows in
+            var values = [Float](repeating: 0, count: 12 * 16)
+            for y in 0..<min(16, rows.count) {
+                let characters = Array(rows[y])
+                for x in 0..<min(12, characters.count) {
+                    values[y * 12 + x] = characters[x] == "#" ? 1 : 0
+                }
+            }
+            return values
+        }
     }
 
     private static func parseNumber(_ text: String) -> Int? {

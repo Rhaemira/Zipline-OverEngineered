@@ -21,7 +21,11 @@ struct ZipBoardView: View {
     }
 
     private var isAnimating: Bool {
-        !model.isComplete && !model.isPaused && !model.isGenerating
+        if model.isShowingSolution {
+            return model.workerTraceStartedAt != nil &&
+                model.solutionSpeed != .instant
+        }
+        return !model.isComplete && !model.isPaused && !model.isGenerating
     }
 
     var body: some View {
@@ -79,6 +83,38 @@ struct ZipBoardView: View {
                             : []
                         drawing.workerTraceStart = model.workerTraceStartedAt?.timeIntervalSinceReferenceDate
                         drawing.rainbow = model.isShowingSolution
+
+                        let solutionRoute = model.displayedRoute
+                        let workerTraces = drawing.workerTraces
+                        if model.isShowingSolution,
+                           let startedAt = model.workerTraceStartedAt,
+                           model.solutionSpeed != .instant {
+                            let elapsed = max(0, timeline.date.timeIntervalSince(startedAt))
+                            let step = Double(model.solutionSpeed.stepNanoseconds)
+                            let cellsPerSecond = step > 0 ? 1_000_000_000 / step : 0
+                            let maxFrames = workerTraces.map { $0.frames.count }.max() ?? 0
+                            let hasWorkerTraces = maxFrames > 0
+                            let raceDuration = hasWorkerTraces
+                                ? Double(max(2, maxFrames)) / max(0.001, cellsPerSecond * 1.15)
+                                : 0
+                            let revealDuration = hasWorkerTraces ? 1.0 / 2.4 : 0
+                            drawing.workerRaceProgress = hasWorkerTraces
+                                ? min(1, elapsed / max(0.001, raceDuration))
+                                : 1
+                            drawing.workerRevealBlend = hasWorkerTraces
+                                ? min(1, max(0, elapsed - raceDuration) / max(0.001, revealDuration))
+                                : 1
+                            drawing.routeProgress = hasWorkerTraces
+                                ? Double(solutionRoute.count)
+                                : min(
+                                    Double(solutionRoute.count),
+                                    1 + max(0, elapsed - raceDuration) * cellsPerSecond
+                                )
+                        } else {
+                            drawing.workerRaceProgress = 1
+                            drawing.workerRevealBlend = 1
+                            drawing.routeProgress = Double(solutionRoute.count)
+                        }
                         drawing.showsHead = !model.isShowingSolution
                         drawing.allMarkersFilled = model.isShowingSolution || model.isComplete
 

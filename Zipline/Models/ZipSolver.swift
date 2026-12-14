@@ -1000,7 +1000,8 @@ nonisolated enum ZipHintEngine {
 
     static func makeHint(
         puzzle: ZipPuzzle,
-        path: [GridPoint]
+        path: [GridPoint],
+        isCancelled: @Sendable () -> Bool = { Task.isCancelled }
     ) -> ZipHint {
 
         guard let head = path.last else {
@@ -1032,7 +1033,8 @@ nonisolated enum ZipHintEngine {
             walls: puzzle.walls,
             prefix: path,
             nodeLimit: 45_000,
-            maxSolutions: 1
+            maxSolutions: 1,
+            isCancelled: isCancelled
         )
 
         if let solution = attempt.solutions.first {
@@ -1056,7 +1058,7 @@ nonisolated enum ZipHintEngine {
             var undecided = false
 
             while high - low > 1 {
-                if Task.isCancelled {
+                if isCancelled() {
                     undecided = true
                     break
                 }
@@ -1068,7 +1070,8 @@ nonisolated enum ZipHintEngine {
                     walls: puzzle.walls,
                     prefix: Array(path.prefix(middle)),
                     nodeLimit: 25_000,
-                    maxSolutions: 1
+                    maxSolutions: 1,
+                    isCancelled: isCancelled
                 )
 
                 if !check.solutions.isEmpty {

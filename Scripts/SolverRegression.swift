@@ -3,6 +3,9 @@ import Foundation
 @main
 struct ZipSolverRegression {
     static func main() async throws {
+        try validateGameplayParity()
+        try validateHintFastPath()
+
         var checked = 0
 
         for size in 4...8 {
@@ -35,6 +38,58 @@ struct ZipSolverRegression {
         }
 
         print("Passed: \(checked) generated puzzles; both solver modes returned valid complete routes.")
+    }
+
+    private static func validateGameplayParity() throws {
+        let start = GridPoint(row: 0, column: 0)
+        let earlyFinish = GridPoint(row: 0, column: 1)
+        let puzzle = ZipPuzzle(
+            size: 4,
+            checkpoints: [1: start, 2: earlyFinish],
+            solution: [],
+            seed: 1
+        )
+        var game = ZipGame(puzzle: puzzle)
+        guard game.move(to: start) == .accepted else {
+            throw Failure(message: "gameplay: checkpoint 1 should start the route.")
+        }
+        guard game.move(to: earlyFinish) == .rejected else {
+            throw Failure(message: "gameplay: final checkpoint was accepted before the board was filled.")
+        }
+
+        let backtrackPuzzle = ZipPuzzle(
+            size: 4,
+            checkpoints: [
+                1: GridPoint(row: 0, column: 0),
+                2: GridPoint(row: 3, column: 3)
+            ],
+            solution: [],
+            seed: 2
+        )
+        var backtrackGame = ZipGame(puzzle: backtrackPuzzle)
+        _ = backtrackGame.move(to: GridPoint(row: 0, column: 0))
+        _ = backtrackGame.move(to: GridPoint(row: 0, column: 1))
+        _ = backtrackGame.move(to: GridPoint(row: 1, column: 1))
+        guard backtrackGame.move(to: GridPoint(row: 0, column: 0)) == .backtracked,
+              backtrackGame.path == [GridPoint(row: 0, column: 0)] else {
+            throw Failure(message: "gameplay: diagonal corner-cut backtracking does not match Android.")
+        }
+    }
+
+    private static func validateHintFastPath() throws {
+        let puzzle = ZipPuzzle.generate(
+            size: 4,
+            difficulty: .easy,
+            seed: 91,
+            wallsEnabled: true,
+            deterministicBudget: true
+        )
+        let prefix = Array(puzzle.solution.prefix(5))
+        let hint = ZipHintEngine.makeHint(puzzle: puzzle, path: prefix)
+        let expected = Array(puzzle.solution.prefix(min(puzzle.solution.count, prefix.count + ZipHintEngine.lookahead)))
+        guard hint.kind == .next, hint.cells == expected else {
+            throw Failure(message: "hints: a valid solution prefix should use the immediate known-route hint.")
+        }
     }
 
     private static func validateTraces(

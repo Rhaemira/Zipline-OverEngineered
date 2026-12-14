@@ -375,26 +375,38 @@ final class ZipGameModel {
     private func playSolution(_ solution: [GridPoint]) async {
         guard !solution.isEmpty else { return }
 
-        if solutionSpeed == .instant || solveMetrics?.workerTraces.isEmpty != false {
-            workerTraceStartedAt = nil
-        } else {
-            workerTraceStartedAt = .now
-        }
+        guard !Task.isCancelled, phase == .peekingSolution else { return }
 
-        if solutionSpeed == .instant {
+        guard solutionSpeed != .instant else {
+            workerTraceStartedAt = nil
             revealedRoute = solution
             return
         }
 
-        for count in 1...solution.count {
-            guard !Task.isCancelled, phase == .peekingSolution else { return }
-            revealedRoute = Array(solution.prefix(count))
+        // The Canvas owns visual pacing; this task only keeps the timeline
+        // alive for the duration of the race/reveal and then lets it go idle.
+        workerTraceStartedAt = .now
+        revealedRoute = solution
 
-            let delay = solutionSpeed.stepNanoseconds
-            if delay > 0 {
-                try? await Task.sleep(nanoseconds: delay)
-            }
+        let step = Double(solutionSpeed.stepNanoseconds)
+        let cellsPerSecond = step > 0 ? 1_000_000_000 / step : 0
+        let traces = solveMetrics?.workerTraces ?? []
+        let animationDuration: Double
+        if let maxFrames = traces.map({ $0.frames.count }).max(), maxFrames > 0 {
+            let race = Double(max(2, maxFrames)) / max(0.001, cellsPerSecond * 1.15)
+            animationDuration = race + (1.0 / 2.4)
+        } else {
+            animationDuration = Double(max(0, solution.count - 1)) /
+                max(0.001, cellsPerSecond)
         }
+
+        let nanoseconds = UInt64(max(0, animationDuration) * 1_000_000_000)
+        if nanoseconds > 0 {
+            try? await Task.sleep(nanoseconds: nanoseconds)
+        }
+
+        guard !Task.isCancelled, phase == .peekingSolution else { return }
+        workerTraceStartedAt = nil
     }
 
     private func clearSolutionPlayback() {
@@ -419,17 +431,24 @@ final class ZipGameModel {
         let snapshotPath = game.path
 
         hintTask = Task {
-            let result = await Task.detached(priority: .userInitiated) {
+            let computation = Task.detached(priority: .userInitiated) {
                 ZipHintEngine.makeHint(
                     puzzle: snapshotPuzzle,
-                    path: snapshotPath
+                    path: snapshotPath,
+                    isCancelled: { Task.isCancelled }
                 )
-            }.value
+            }
 
+            let result = await withTaskCancellationHandler {
+                await computation.value
+            } onCancel: {
+                computation.cancel()
+            }
+
+            guard !Task.isCancelled else { return }
             isComputingHint = false
 
-            guard !Task.isCancelled,
-                  canPlay,
+            guard canPlay,
                   game.path == snapshotPath,
                   puzzle == snapshotPuzzle else {
                 return

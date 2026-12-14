@@ -7,6 +7,7 @@ import Foundation
 import PhotosUI
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 // MARK: - Import
 
@@ -16,6 +17,7 @@ struct ZipBoardImportView: View {
 
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var isCameraPresented = false
+    @State private var isFileImporterPresented = false
     @State private var isLoading = false
     @State private var loadedImage: ZipLoadedImage?
     @State private var errorMessage: String?
@@ -35,6 +37,12 @@ struct ZipBoardImportView: View {
                             "Choose a photo or screenshot",
                             systemImage: "photo.on.rectangle.angled"
                         )
+                    }
+
+                    Button {
+                        isFileImporterPresented = true
+                    } label: {
+                        Label("Browse Files…", systemImage: "folder")
                     }
 
                     Button {
@@ -67,12 +75,14 @@ struct ZipBoardImportView: View {
 
                 Task {
                     do {
-                        guard let data = try await item.loadTransferable(type: Data.self) else {
+                        if let data = try await item.loadTransferable(type: Data.self),
+                           !data.isEmpty {
+                            await load(data)
+                        } else {
                             throw ZipBoardRecognitionError.invalidImage
                         }
-                        await load(data)
                     } catch {
-                        errorMessage = error.localizedDescription
+                        errorMessage = "This photo provider did not return readable image data. Use Browse Files… and select the original picture from your device storage. (\(error.localizedDescription))"
                     }
                     selectedPhoto = nil
                 }
@@ -88,6 +98,19 @@ struct ZipBoardImportView: View {
                     }
                 )
                 .ignoresSafeArea()
+            }
+            .fileImporter(
+                isPresented: $isFileImporterPresented,
+                allowedContentTypes: [.image],
+                allowsMultipleSelection: false
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    guard let url = urls.first else { return }
+                    Task { await loadFile(from: url) }
+                case .failure(let error):
+                    errorMessage = error.localizedDescription
+                }
             }
             .navigationDestination(item: $loadedImage) { loaded in
                 ZipBoardCropView(loaded: loaded, onCreate: onCreate)
@@ -123,6 +146,26 @@ struct ZipBoardImportView: View {
             loadedImage = ZipLoadedImage(prepared: prepared)
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func loadFile(from url: URL) async {
+        guard !isLoading else { return }
+
+        do {
+            let data = try await Task.detached(priority: .userInitiated) {
+                let didStartAccess = url.startAccessingSecurityScopedResource()
+                defer {
+                    if didStartAccess {
+                        url.stopAccessingSecurityScopedResource()
+                    }
+                }
+                return try Data(contentsOf: url, options: [.mappedIfSafe])
+            }.value
+            await load(data)
+        } catch {
+            errorMessage = "Could not read the selected image file: \(error.localizedDescription)"
         }
     }
 
@@ -568,7 +611,7 @@ private struct ZipCameraPicker: UIViewControllerRepresentable {
             didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
         ) {
             guard let image = info[.originalImage] as? UIImage,
-                  let data = image.jpegData(compressionQuality: 0.95) else {
+                  let data = image.jpegData(compressionQuality: 0.95) ?? image.pngData() else {
                 picker.dismiss(animated: true) {
                     self.parent.onCancel()
                 }
