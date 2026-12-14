@@ -14,6 +14,7 @@ nonisolated struct ZipSolverResult: Sendable {
     var solutions: [[GridPoint]]
     var hitLimit: Bool
     var nodes: Int
+    var traceFrames: [[GridPoint]] = []
 }
 
 // MARK: - Solver
@@ -128,7 +129,9 @@ nonisolated enum ZipSolver {
         walls: Set<ZipWall> = [],
         prefix: [GridPoint] = [],
         nodeLimit: Int,
-        maxSolutions: Int
+        maxSolutions: Int,
+        maxTraceFrames: Int = 0,
+        isCancelled: @Sendable () -> Bool = { Task.isCancelled }
     ) -> ZipSolverResult {
 
         var outcome = ZipSolverResult(
@@ -263,6 +266,21 @@ nonisolated enum ZipSolver {
         var hitLimit = false
         var stop = false
         var solutions: [[Int]] = []
+        var traceFrames: [[GridPoint]] = []
+
+        func snapshotPath() -> [GridPoint] {
+            path.map { GridPoint(row: $0 / size, column: $0 % size) }
+        }
+
+        func recordTrace() {
+            guard maxTraceFrames > 0, traceFrames.count < maxTraceFrames else { return }
+            let frame = snapshotPath()
+            if traceFrames.last != frame {
+                traceFrames.append(frame)
+            }
+        }
+
+        recordTrace()
 
         // Cheap necessary conditions for "a route can still finish".
         // `previous` is the cell the route just left; only its neighbors can
@@ -342,6 +360,7 @@ nonisolated enum ZipSolver {
             if visitedCount == cellCount {
                 if current == end && nextCheckpoint == total + 1 {
                     solutions.append(path)
+                    recordTrace()
 
                     if solutions.count >= maxSolutions {
                         stop = true
@@ -353,7 +372,7 @@ nonisolated enum ZipSolver {
 
             nodes += 1
 
-            if (nodes & 511) == 0 && Task.isCancelled {
+            if (nodes & 511) == 0 && isCancelled() {
                 hitLimit = true
                 stop = true
                 return
@@ -414,6 +433,7 @@ nonisolated enum ZipSolver {
 
                 path.append(candidate.index)
                 visitedCount += 1
+                recordTrace()
 
                 if isViable(current: candidate.index, mask: newMask, previous: current) {
                     recurse(
@@ -427,6 +447,7 @@ nonisolated enum ZipSolver {
 
                 path.removeLast()
                 visitedCount -= 1
+                recordTrace()
             }
         }
 
@@ -446,6 +467,7 @@ nonisolated enum ZipSolver {
         }
         outcome.hitLimit = hitLimit
         outcome.nodes = nodes
+        outcome.traceFrames = traceFrames
 
         return outcome
     }
@@ -458,11 +480,33 @@ nonisolated enum ZipSolveMode: String, Sendable, Equatable {
     case sequential = "Sequential"
 }
 
+nonisolated struct ZipWorkerTrace: Sendable, Equatable {
+    let workerIndex: Int
+    let frames: [[GridPoint]]
+    let isWinner: Bool
+    let nodesExplored: Int
+}
+
 nonisolated struct ZipSolveMetrics: Sendable, Equatable {
     let mode: ZipSolveMode
     let workerCount: Int
     let elapsedMilliseconds: Double
     let nodesExplored: Int
+    let workerTraces: [ZipWorkerTrace]
+
+    init(
+        mode: ZipSolveMode,
+        workerCount: Int,
+        elapsedMilliseconds: Double,
+        nodesExplored: Int,
+        workerTraces: [ZipWorkerTrace] = []
+    ) {
+        self.mode = mode
+        self.workerCount = workerCount
+        self.elapsedMilliseconds = elapsedMilliseconds
+        self.nodesExplored = nodesExplored
+        self.workerTraces = workerTraces
+    }
 
     var formattedDuration: String {
         if elapsedMilliseconds < 1.0 {
@@ -475,148 +519,93 @@ nonisolated struct ZipSolveMetrics: Sendable, Equatable {
     }
 }
 
-nonisolated final class ZipBranchAccounting: @unchecked Sendable {
-    private let lock = NSLock()
-    private var exploredNodes = 0
-    private var exhaustedBudget = false
+nonisolated struct ZipFrontierExpansion: Sendable {
+    let frontier: [[GridPoint]]
+    let solvedImmediately: [GridPoint]?
+    let expansionNodes: Int
+    let immediateTrace: [[GridPoint]]
+}
 
-    func record(_ result: ZipSolverResult) {
-        lock.lock()
-        exploredNodes += result.nodes
-        exhaustedBudget = exhaustedBudget || result.hitLimit
-        lock.unlock()
-    }
-
-    func snapshot() -> (nodes: Int, hitLimit: Bool) {
-        lock.lock()
-        defer { lock.unlock() }
-        return (exploredNodes, exhaustedBudget)
-    }
+nonisolated struct ZipParallelWorkerOutcome: Sendable {
+    let workerIndex: Int
+    let solution: [GridPoint]?
+    let nodes: Int
+    let hitLimit: Bool
+    let frames: [[GridPoint]]
 }
 
 nonisolated extension ZipSolver {
 
-    /// Solves sequentially on 1 worker and measures wall-clock time.
-    static func solveSequential(
+    /// Expands the first few levels into independent, viability-checked prefixes.
+    /// A one-node search is used as a proof-of-possibility check: hitting its
+    /// limit means the prefix remains viable, not that it is unsolvable.
+    static func expandInitialBranches(
         size: Int,
         checkpoints: [Int: GridPoint],
-        walls: Set<ZipWall> = [],
-        nodeLimit: Int = 2_000_000
-    ) throws -> (solution: [GridPoint], metrics: ZipSolveMetrics) {
-        try validate(size: size, checkpoints: checkpoints)
-
-        let start = DispatchTime.now().uptimeNanoseconds
-        let result = search(
-            size: size,
-            checkpoints: checkpoints,
-            walls: walls,
-            nodeLimit: nodeLimit,
-            maxSolutions: 1
-        )
-        let elapsedNs = DispatchTime.now().uptimeNanoseconds - start
-        let elapsedMs = Double(elapsedNs) / 1_000_000.0
-
-        guard let solution = result.solutions.first else {
-            throw result.hitLimit
-                ? SolverError.searchLimitReached
-                : SolverError.noSolution
-        }
-
-        let metrics = ZipSolveMetrics(
-            mode: .sequential,
-            workerCount: 1,
-            elapsedMilliseconds: elapsedMs,
-            nodesExplored: result.nodes
-        )
-        return (solution, metrics)
-    }
-
-    /// Solves by splitting the search tree into viable independent prefixes,
-    /// then racing those branches on a bounded task group.
-    ///
-    /// The previous implementation expanded four levels without applying the
-    /// solver's connectivity/degree/parity pruning. That created a large number
-    /// of doomed branches and paid task scheduling costs before useful work
-    /// began. Each candidate prefix is now checked by the same viability logic
-    /// used by the main DFS before it enters the frontier.
-    static func solveParallel(
-        size: Int,
-        checkpoints: [Int: GridPoint],
-        walls: Set<ZipWall> = [],
-        workerCount: Int = ZipWorkerPool.workerCount,
-        nodeLimit: Int = 2_000_000
-    ) async throws -> (solution: [GridPoint], metrics: ZipSolveMetrics) {
-        try validate(size: size, checkpoints: checkpoints)
-
-        let start = DispatchTime.now().uptimeNanoseconds
-        let workers = max(1, workerCount)
-
-        // Most generated boards are intentionally well constrained and finish
-        // in a few hundred DFS nodes. For those, task creation and frontier
-        // construction cost more than the search itself. Probe a small prefix
-        // of the sequential search first; only fan out when it demonstrably
-        // needs more work. The probe is included in the reported wall time.
-        let probeLimit = min(max(1, nodeLimit), min(2_000, max(256, nodeLimit / 1_000)))
-        let probe = search(
-            size: size,
-            checkpoints: checkpoints,
-            walls: walls,
-            nodeLimit: probeLimit,
-            maxSolutions: 1
-        )
-
-        if let solution = probe.solutions.first {
-            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
-            return (solution, ZipSolveMetrics(
-                mode: .sequential,
-                workerCount: 1,
-                elapsedMilliseconds: elapsed,
-                nodesExplored: probe.nodes
-            ))
-        }
-
-        if !probe.hitLimit {
-            throw SolverError.noSolution
-        }
-
-        let targetBranches = max(workers * 6, 18)
-
+        walls: Set<ZipWall>,
+        targetBranches: Int,
+        minWorkersForShrinkStop: Int,
+        isCancelled: @Sendable () -> Bool
+    ) -> ZipFrontierExpansion {
         guard let startPoint = checkpoints[1] else {
-            throw SolverError.noSolution
+            return ZipFrontierExpansion(
+                frontier: [],
+                solvedImmediately: nil,
+                expansionNodes: 0,
+                immediateTrace: []
+            )
         }
 
-        let cellCount = size * size
-        var frontier: [[GridPoint]] = [[startPoint]]
+        let checkpointByPoint = Dictionary(
+            uniqueKeysWithValues: checkpoints.map { ($0.value, $0.key) }
+        )
+        var frontier = [[startPoint]]
         var expansionNodes = 0
+        var trace = [[startPoint]]
 
-        // Build a balanced frontier. A tiny bounded search validates each
-        // prefix; hitLimit means "still viable", not "unsolvable".
-        for _ in 0..<min(8, cellCount - 1) {
-            if frontier.count >= targetBranches || frontier.isEmpty { break }
+        for _ in 0..<(size * size - 1) {
+            if isCancelled() || frontier.isEmpty || frontier.count >= targetBranches {
+                break
+            }
 
             var nextFrontier: [[GridPoint]] = []
             nextFrontier.reserveCapacity(min(targetBranches * 3, frontier.count * 3))
 
             for prefix in frontier {
-                if Task.isCancelled { throw CancellationError() }
+                if isCancelled() {
+                    return ZipFrontierExpansion(
+                        frontier: frontier,
+                        solvedImmediately: nil,
+                        expansionNodes: expansionNodes,
+                        immediateTrace: trace
+                    )
+                }
+
                 guard let last = prefix.last else { continue }
                 let visited = Set(prefix)
-                let nextExpected = (prefix.compactMap { point in
-                    checkpoints.first(where: { $0.value == point })?.key
-                }.max() ?? 0) + 1
+                let nextExpected = (prefix.compactMap { checkpointByPoint[$0] }.max() ?? 0) + 1
 
                 for neighbor in last.neighbors where neighbor.isWithin(boardSize: size) {
-                    if Task.isCancelled { throw CancellationError() }
-                    if visited.contains(neighbor) { continue }
-                    if walls.contains(ZipWall(last, neighbor)) { continue }
+                    if isCancelled() {
+                        return ZipFrontierExpansion(
+                            frontier: frontier,
+                            solvedImmediately: nil,
+                            expansionNodes: expansionNodes,
+                            immediateTrace: trace
+                        )
+                    }
+                    guard !visited.contains(neighbor),
+                          !walls.contains(ZipWall(last, neighbor)) else {
+                        continue
+                    }
 
-                    if let checkpoint = checkpoints.first(where: { $0.value == neighbor })?.key,
-                       checkpoint != nextExpected {
+                    if let checkpoint = checkpointByPoint[neighbor], checkpoint != nextExpected {
                         continue
                     }
 
                     expansionNodes += 1
                     let candidate = prefix + [neighbor]
+                    trace.append(candidate)
 
                     let viability = search(
                         size: size,
@@ -624,17 +613,19 @@ nonisolated extension ZipSolver {
                         walls: walls,
                         prefix: candidate,
                         nodeLimit: 1,
-                        maxSolutions: 1
+                        maxSolutions: 1,
+                        maxTraceFrames: 0,
+                        isCancelled: isCancelled
                     )
 
                     if let solution = viability.solutions.first {
-                        let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
-                        return (solution, ZipSolveMetrics(
-                            mode: .parallel,
-                            workerCount: workers,
-                            elapsedMilliseconds: elapsed,
-                            nodesExplored: expansionNodes + viability.nodes
-                        ))
+                        trace.append(solution)
+                        return ZipFrontierExpansion(
+                            frontier: [candidate],
+                            solvedImmediately: solution,
+                            expansionNodes: expansionNodes + viability.nodes,
+                            immediateTrace: trace
+                        )
                     }
 
                     if viability.hitLimit {
@@ -643,17 +634,218 @@ nonisolated extension ZipSolver {
                 }
             }
 
+            guard !nextFrontier.isEmpty else { break }
+            if frontier.count >= 2,
+               nextFrontier.count < frontier.count,
+               nextFrontier.count < minWorkersForShrinkStop {
+                break
+            }
             frontier = nextFrontier
         }
 
-        guard !frontier.isEmpty else {
-            throw SolverError.noSolution
+        return ZipFrontierExpansion(
+            frontier: frontier,
+            solvedImmediately: nil,
+            expansionNodes: expansionNodes,
+            immediateTrace: trace
+        )
+    }
+
+    static func normalizeWorkerFrames(
+        _ raw: [[GridPoint]],
+        maxFrames: Int = 84
+    ) -> [[GridPoint]] {
+        guard !raw.isEmpty else { return [] }
+
+        var deduplicated: [[GridPoint]] = []
+        deduplicated.reserveCapacity(raw.count)
+        for frame in raw where deduplicated.last != frame {
+            deduplicated.append(frame)
         }
 
-        // Keep the total nominal search budget bounded. Small boards often
-        // have too little independent work to amortize parallel scheduling;
-        // in that case the sequential solver is both faster and more honest.
-        if frontier.count < 2 {
+        let cap = max(2, maxFrames)
+        guard deduplicated.count > cap else { return deduplicated }
+
+        let lastIndex = deduplicated.count - 1
+        var sampled: [[GridPoint]] = []
+        sampled.reserveCapacity(cap)
+        for index in 0..<(cap - 1) {
+            let sourceIndex = Int(
+                (Double(index) / Double(cap - 1)) * Double(lastIndex)
+            )
+            sampled.append(deduplicated[min(max(sourceIndex, 0), lastIndex)])
+        }
+        sampled.append(deduplicated[lastIndex])
+        return sampled
+    }
+
+    /// Solves sequentially, preserving a trace of the single worker's exploration.
+    static func solveSequential(
+        size: Int,
+        checkpoints: [Int: GridPoint],
+        walls: Set<ZipWall> = [],
+        nodeLimit: Int = 2_000_000,
+        isCancelled: @Sendable () -> Bool = { Task.isCancelled }
+    ) throws -> (solution: [GridPoint], metrics: ZipSolveMetrics) {
+        try validate(size: size, checkpoints: checkpoints)
+        if isCancelled() { throw CancellationError() }
+
+        let start = DispatchTime.now().uptimeNanoseconds
+        let expansion = expandInitialBranches(
+            size: size,
+            checkpoints: checkpoints,
+            walls: walls,
+            targetBranches: max(ZipWorkerPool.workerCount * 2, 8),
+            minWorkersForShrinkStop: 1,
+            isCancelled: isCancelled
+        )
+
+        if let solution = expansion.solvedImmediately {
+            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+            let trace = ZipWorkerTrace(
+                workerIndex: 0,
+                frames: normalizeWorkerFrames(expansion.immediateTrace),
+                isWinner: true,
+                nodesExplored: expansion.expansionNodes
+            )
+            return (solution, ZipSolveMetrics(
+                mode: .sequential,
+                workerCount: 1,
+                elapsedMilliseconds: elapsed,
+                nodesExplored: expansion.expansionNodes,
+                workerTraces: [trace]
+            ))
+        }
+
+        var frames: [[GridPoint]] = []
+        var totalNodes = expansion.expansionNodes
+        var hitLimit = false
+        var solution: [GridPoint]?
+
+        if !expansion.frontier.isEmpty {
+            let perBranchLimit = max(100_000, nodeLimit / max(1, expansion.frontier.count))
+
+            for branch in expansion.frontier {
+                if isCancelled() { throw CancellationError() }
+
+                for length in 1...branch.count {
+                    if frames.count >= 220 { break }
+                    let prefix = Array(branch.prefix(length))
+                    if frames.last != prefix { frames.append(prefix) }
+                }
+
+                let result = search(
+                    size: size,
+                    checkpoints: checkpoints,
+                    walls: walls,
+                    prefix: branch,
+                    nodeLimit: perBranchLimit,
+                    maxSolutions: 1,
+                    maxTraceFrames: max(0, 220 - frames.count),
+                    isCancelled: isCancelled
+                )
+
+                totalNodes += result.nodes
+                hitLimit = hitLimit || result.hitLimit
+                for frame in result.traceFrames where frames.count < 220 {
+                    if frames.last != frame { frames.append(frame) }
+                }
+
+                if let found = result.solutions.first {
+                    solution = found
+                    if frames.last != found && frames.count < 220 { frames.append(found) }
+                    break
+                }
+            }
+        }
+
+        if solution == nil && !isCancelled() {
+            let fallback = search(
+                size: size,
+                checkpoints: checkpoints,
+                walls: walls,
+                nodeLimit: nodeLimit,
+                maxSolutions: 1,
+                maxTraceFrames: max(0, 220 - frames.count),
+                isCancelled: isCancelled
+            )
+            totalNodes += fallback.nodes
+            hitLimit = hitLimit || fallback.hitLimit
+            for frame in fallback.traceFrames where frames.count < 220 {
+                if frames.last != frame { frames.append(frame) }
+            }
+            solution = fallback.solutions.first
+            if let found = solution, frames.last != found, frames.count < 220 {
+                frames.append(found)
+            }
+        }
+
+        if isCancelled() { throw CancellationError() }
+        guard let found = solution else {
+            throw hitLimit ? SolverError.searchLimitReached : SolverError.noSolution
+        }
+
+        let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+        let workerTrace = ZipWorkerTrace(
+            workerIndex: 0,
+            frames: normalizeWorkerFrames(frames),
+            isWinner: true,
+            nodesExplored: totalNodes
+        )
+        return (found, ZipSolveMetrics(
+            mode: .sequential,
+            workerCount: 1,
+            elapsedMilliseconds: elapsed,
+            nodesExplored: totalNodes,
+            workerTraces: [workerTrace]
+        ))
+    }
+
+    /// Splits the search into independent prefixes and races bounded workers.
+    /// If a board is solved during frontier construction, reports the actual
+    /// single-worker execution rather than claiming parallel work occurred.
+    static func solveParallel(
+        size: Int,
+        checkpoints: [Int: GridPoint],
+        walls: Set<ZipWall> = [],
+        workerCount: Int = ZipWorkerPool.workerCount,
+        nodeLimit: Int = 2_000_000
+    ) async throws -> (solution: [GridPoint], metrics: ZipSolveMetrics) {
+        try validate(size: size, checkpoints: checkpoints)
+        if Task.isCancelled { throw CancellationError() }
+
+        let start = DispatchTime.now().uptimeNanoseconds
+        let workers = max(1, min(workerCount, ZipWorkerPool.workerCount))
+        let expansion = expandInitialBranches(
+            size: size,
+            checkpoints: checkpoints,
+            walls: walls,
+            targetBranches: max(workers * 2, 8),
+            minWorkersForShrinkStop: workers,
+            isCancelled: { Task.isCancelled }
+        )
+
+        if let solution = expansion.solvedImmediately {
+            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+            let trace = ZipWorkerTrace(
+                workerIndex: 0,
+                frames: normalizeWorkerFrames(expansion.immediateTrace),
+                isWinner: true,
+                nodesExplored: expansion.expansionNodes
+            )
+            return (solution, ZipSolveMetrics(
+                mode: .sequential,
+                workerCount: 1,
+                elapsedMilliseconds: elapsed,
+                nodesExplored: expansion.expansionNodes,
+                workerTraces: [trace]
+            ))
+        }
+
+        let frontier = expansion.frontier
+        guard !frontier.isEmpty else { throw SolverError.noSolution }
+
+        if frontier.count < 2 || workers < 2 {
             let fallback = try solveSequential(
                 size: size,
                 checkpoints: checkpoints,
@@ -665,53 +857,111 @@ nonisolated extension ZipSolver {
                 mode: .sequential,
                 workerCount: 1,
                 elapsedMilliseconds: elapsed,
-                nodesExplored: probe.nodes + expansionNodes + fallback.metrics.nodesExplored
+                nodesExplored: expansion.expansionNodes + fallback.metrics.nodesExplored,
+                workerTraces: fallback.metrics.workerTraces
             ))
         }
 
-        let perBranchLimit = max(25_000, nodeLimit / max(1, frontier.count))
-
-        struct BranchOutcome: Sendable {
-            let solution: [GridPoint]
-            let nodes: Int
+        let activeWorkers = min(workers, frontier.count)
+        var buckets = Array(repeating: [[GridPoint]](), count: activeWorkers)
+        for (index, branch) in frontier.enumerated() {
+            buckets[index % activeWorkers].append(branch)
         }
 
-        let accounting = ZipBranchAccounting()
-        let found = await ZipWorkerPool.raceFirstSuccess(
-            frontier,
-            maxWorkers: workers
-        ) { branch -> BranchOutcome? in
-            let result = search(
-                size: size,
-                checkpoints: checkpoints,
-                walls: walls,
-                prefix: branch,
-                nodeLimit: perBranchLimit,
-                maxSolutions: 1
-            )
-            accounting.record(result)
+        let perBranchLimit = max(100_000, nodeLimit / max(1, frontier.count))
 
-            guard let solution = result.solutions.first else { return nil }
-            return BranchOutcome(solution: solution, nodes: result.nodes)
+        let outcomes = await withTaskGroup(of: ZipParallelWorkerOutcome.self) { group in
+            for (workerIndex, assignedBranches) in buckets.enumerated() {
+                group.addTask(priority: .userInitiated) {
+                    var frames: [[GridPoint]] = []
+                    var exploredNodes = 0
+                    var exhaustedBudget = false
+                    var solution: [GridPoint]?
+
+                    for branch in assignedBranches {
+                        if Task.isCancelled { break }
+
+                        for length in 1...branch.count {
+                            if frames.count >= 140 { break }
+                            let prefix = Array(branch.prefix(length))
+                            if frames.last != prefix { frames.append(prefix) }
+                        }
+
+                        let result = ZipSolver.search(
+                            size: size,
+                            checkpoints: checkpoints,
+                            walls: walls,
+                            prefix: branch,
+                            nodeLimit: perBranchLimit,
+                            maxSolutions: 1,
+                            maxTraceFrames: max(0, 140 - frames.count),
+                            isCancelled: { Task.isCancelled }
+                        )
+                        exploredNodes += result.nodes
+                        exhaustedBudget = exhaustedBudget || result.hitLimit
+
+                        for frame in result.traceFrames where frames.count < 140 {
+                            if frames.last != frame { frames.append(frame) }
+                        }
+
+                        if let found = result.solutions.first {
+                            solution = found
+                            if frames.last != found && frames.count < 140 {
+                                frames.append(found)
+                            }
+                            break
+                        }
+                    }
+
+                    return ZipParallelWorkerOutcome(
+                        workerIndex: workerIndex,
+                        solution: solution,
+                        nodes: exploredNodes,
+                        hitLimit: exhaustedBudget,
+                        frames: frames
+                    )
+                }
+            }
+
+            var collected: [ZipParallelWorkerOutcome] = []
+            var winnerSeen = false
+            while let outcome = await group.next() {
+                collected.append(outcome)
+                if !winnerSeen, outcome.solution != nil {
+                    winnerSeen = true
+                    group.cancelAll()
+                }
+            }
+            return collected
         }
 
-        let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+        if Task.isCancelled { throw CancellationError() }
 
-        let branchTotals = accounting.snapshot()
+        let winner = outcomes.first(where: { $0.solution != nil })
+        let totalNodes = expansion.expansionNodes + outcomes.reduce(0) { $0 + $1.nodes }
 
-        guard let found else {
-            // Distinguish a proven dead end from branches that stopped at
-            // their individual node budget.
-            throw branchTotals.hitLimit
+        guard let winner, let solution = winner.solution else {
+            throw outcomes.contains(where: { $0.hitLimit })
                 ? SolverError.searchLimitReached
                 : SolverError.noSolution
         }
 
-        return (found.solution, ZipSolveMetrics(
+        let traces = outcomes.map { outcome in
+            ZipWorkerTrace(
+                workerIndex: outcome.workerIndex,
+                frames: normalizeWorkerFrames(outcome.frames, maxFrames: 48),
+                isWinner: outcome.workerIndex == winner.workerIndex,
+                nodesExplored: outcome.nodes
+            )
+        }
+
+        let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+        return (solution, ZipSolveMetrics(
             mode: .parallel,
-            workerCount: workers,
+            workerCount: activeWorkers,
             elapsedMilliseconds: elapsed,
-            nodesExplored: probe.nodes + expansionNodes + branchTotals.nodes
+            nodesExplored: totalNodes,
+            workerTraces: traces
         ))
     }
 }
@@ -750,7 +1000,8 @@ nonisolated enum ZipHintEngine {
 
     static func makeHint(
         puzzle: ZipPuzzle,
-        path: [GridPoint]
+        path: [GridPoint],
+        isCancelled: @Sendable () -> Bool = { Task.isCancelled }
     ) -> ZipHint {
 
         guard let head = path.last else {
@@ -782,7 +1033,8 @@ nonisolated enum ZipHintEngine {
             walls: puzzle.walls,
             prefix: path,
             nodeLimit: 45_000,
-            maxSolutions: 1
+            maxSolutions: 1,
+            isCancelled: isCancelled
         )
 
         if let solution = attempt.solutions.first {
@@ -806,7 +1058,7 @@ nonisolated enum ZipHintEngine {
             var undecided = false
 
             while high - low > 1 {
-                if Task.isCancelled {
+                if isCancelled() {
                     undecided = true
                     break
                 }
@@ -818,7 +1070,8 @@ nonisolated enum ZipHintEngine {
                     walls: puzzle.walls,
                     prefix: Array(path.prefix(middle)),
                     nodeLimit: 25_000,
-                    maxSolutions: 1
+                    maxSolutions: 1,
+                    isCancelled: isCancelled
                 )
 
                 if !check.solutions.isEmpty {

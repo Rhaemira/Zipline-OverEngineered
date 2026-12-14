@@ -67,7 +67,17 @@ struct WidgetSnapshotRegression {
         expect(decoded == snapshot, "Widget snapshot round-trip")
         expect(decoded.completedToday, "Today's completion state")
 
-        print("Widget regression passed: Pacific resets, identity, schedule, streak continuity, and snapshot persistence.")
+        let statsSnapshot = ZipWidgetStatsSnapshot(
+            solvedCount: 127,
+            bestTimeSeconds: 48.5
+        )
+        let statsData = try JSONEncoder().encode(statsSnapshot)
+        let restoredStats = try JSONDecoder().decode(ZipWidgetStatsSnapshot.self, from: statsData)
+        expect(restoredStats == statsSnapshot, "Stats widget snapshot round-trip")
+        expect(restoredStats.solvedCount == 127, "Stats widget solved count")
+        expect(restoredStats.bestTimeSeconds == 48.5, "Stats widget best time")
+
+        print("Widget regression passed: Pacific resets, daily identity, streak continuity, and daily/stats snapshot persistence.")
     }
 
     private static func expect(_ condition: @autoclosure () -> Bool, _ label: String) {

@@ -8,6 +8,7 @@ import CoreImage
 import CoreImage.CIFilterBuiltins
 import Foundation
 import ImageIO
+import UIKit
 
 nonisolated struct ZipHoleInfo: Sendable {
     /// Normalized vertical center of the hole inside its digit bounding box (`0.0` = top, `1.0` = bottom).
@@ -24,9 +25,21 @@ nonisolated struct ZipGlyphTopology: Sendable {
     let aspectRatio: Double
 }
 
+nonisolated struct ZipGlyphComponent: Sendable {
+    let minX: Int
+    let minY: Int
+    let maxX: Int
+    let maxY: Int
+    let xs: [Int]
+    let ys: [Int]
+
+    var count: Int { xs.count }
+}
+
 nonisolated struct ZipIsolatedGlyph: @unchecked Sendable {
     let image: CGImage
     let topology: ZipGlyphTopology
+    let components: [ZipGlyphComponent]
 }
 
 nonisolated enum ZipImageTools {
@@ -42,34 +55,90 @@ nonisolated enum ZipImageTools {
         maxPixelSize: Int
     ) -> CGImage? {
 
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
-            return nil
+        guard !data.isEmpty, maxPixelSize > 0 else { return nil }
+
+        // Fast path: ImageIO decodes and applies EXIF orientation itself.
+        if let source = CGImageSourceCreateWithData(data as CFData, nil) {
+            var limit = maxPixelSize
+
+            if let properties = CGImageSourceCopyPropertiesAtIndex(
+                source,
+                0,
+                nil
+            ) as? [CFString: Any],
+               let width = properties[kCGImagePropertyPixelWidth] as? Int,
+               let height = properties[kCGImagePropertyPixelHeight] as? Int {
+                limit = min(maxPixelSize, max(width, height))
+            }
+
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: limit
+            ]
+
+            if let thumbnail = CGImageSourceCreateThumbnailAtIndex(
+                source,
+                0,
+                options as CFDictionary
+            ) {
+                return thumbnail
+            }
         }
 
-        var limit = maxPixelSize
-
-        if let properties = CGImageSourceCopyPropertiesAtIndex(
-            source,
-            0,
-            nil
-        ) as? [CFString: Any],
-           let width = properties[kCGImagePropertyPixelWidth] as? Int,
-           let height = properties[kCGImagePropertyPixelHeight] as? Int {
-            limit = min(maxPixelSize, max(width, height))
+        // Some compatibility photo providers expose formats that ImageIO's
+        // thumbnail decoder rejects. UIKit has a separate decoder path; drawing
+        // into a fresh bitmap also applies the UIImage's orientation metadata.
+        if let image = UIImage(data: data),
+           image.size.width > 0,
+           image.size.height > 0 {
+            let sourceWidth = image.size.width * image.scale
+            let sourceHeight = image.size.height * image.scale
+            let factor = min(
+                1,
+                CGFloat(maxPixelSize) / max(sourceWidth, sourceHeight)
+            )
+            let outputSize = CGSize(
+                width: max(1, (sourceWidth * factor).rounded()),
+                height: max(1, (sourceHeight * factor).rounded())
+            )
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            format.opaque = true
+            let renderer = UIGraphicsImageRenderer(size: outputSize, format: format)
+            return renderer.image { _ in
+                image.draw(in: CGRect(origin: .zero, size: outputSize))
+            }.cgImage
         }
 
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: limit
-        ]
+        // Last-resort raw decode for providers whose thumbnail and UIKit paths
+        // fail but which still supply a valid ImageIO source.
+        if let source = CGImageSourceCreateWithData(data as CFData, nil),
+           let image = CGImageSourceCreateImageAtIndex(
+               source,
+               0,
+               [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+           ) {
+            let factor = min(
+                1,
+                CGFloat(maxPixelSize) / CGFloat(max(image.width, image.height))
+            )
+            guard factor < 1 else { return image }
+            let outputSize = CGSize(
+                width: max(1, (CGFloat(image.width) * factor).rounded()),
+                height: max(1, (CGFloat(image.height) * factor).rounded())
+            )
+            let renderer = UIGraphicsImageRenderer(
+                size: outputSize,
+                format: UIGraphicsImageRendererFormat()
+            )
+            return renderer.image { _ in
+                UIImage(cgImage: image).draw(in: CGRect(origin: .zero, size: outputSize))
+            }.cgImage
+        }
 
-        return CGImageSourceCreateThumbnailAtIndex(
-            source,
-            0,
-            options as CFDictionary
-        )
+        return nil
     }
 
     /// Straightens the region inside `quad` into a square bitmap.
@@ -382,13 +451,14 @@ nonisolated enum ZipImageTools {
             return nil
         }
 
-        let topology = analyzeTopology(
+        let analysis = analyzeTopology(
             fg: fg,
             width: cw,
             height: ch,
             totalForeground: fgCount,
             aspectRatio: Double(boxW) / Double(max(1, boxH))
         )
+        let topology = analysis.topology
 
         // Render sharp 2× upscaled black digit strokes on a pure white padded canvas
         // without blurring tight stroke gaps inside low-resolution multi-digit badges.
@@ -437,7 +507,11 @@ nonisolated enum ZipImageTools {
             return nil
         }
 
-        return ZipIsolatedGlyph(image: cgImage, topology: topology)
+        return ZipIsolatedGlyph(
+            image: cgImage,
+            topology: topology,
+            components: analysis.components
+        )
     }
 
     /// Extracts 8-connected foreground digit components (sorted left-to-right),
@@ -449,7 +523,7 @@ nonisolated enum ZipImageTools {
         height: Int,
         totalForeground: Int,
         aspectRatio: Double
-    ) -> ZipGlyphTopology {
+    ) -> (topology: ZipGlyphTopology, components: [ZipGlyphComponent]) {
         struct Component {
             let minX: Int
             let minY: Int
@@ -620,11 +694,25 @@ nonisolated enum ZipImageTools {
             allHoles.append(compHoleInfos)
         }
 
-        return ZipGlyphTopology(
-            componentCount: components.count,
-            componentHoles: allHoles,
-            componentCenterY: centerYs,
-            aspectRatio: aspectRatio
+        let extractedComponents = components.map { component in
+            ZipGlyphComponent(
+                minX: component.minX,
+                minY: component.minY,
+                maxX: component.maxX,
+                maxY: component.maxY,
+                xs: component.pixels.map(\.x),
+                ys: component.pixels.map(\.y)
+            )
+        }
+
+        return (
+            topology: ZipGlyphTopology(
+                componentCount: components.count,
+                componentHoles: allHoles,
+                componentCenterY: centerYs,
+                aspectRatio: aspectRatio
+            ),
+            components: extractedComponents
         )
     }
 

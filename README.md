@@ -9,8 +9,9 @@ Zipline is a native SwiftUI take on the classic Zip path puzzle. It includes an 
 - **Offline-first** — daily boards are generated locally. No account, network request, or third-party service is required.
 - **Puzzle cache** — generated daily boards are persisted as snapshots so a board already seen on a device remains exactly replayable.
 - **LinkedIn import** — scan a screenshot through the existing board-recognition flow. See [LINKEDIN_DAILY_IMPORT.md](LINKEDIN_DAILY_IMPORT.md) for the integration boundary.
-- **Solver** — sequential and parallel search, hints, solution playback, and regression coverage.
-- **Native iOS experience** — a refined SwiftUI home screen, haptics, dynamic appearance, Live Activities, Home Screen widgets, and Lock Screen accessories.
+- **Solver** — sequential and parallel search with visible per-worker exploration traces, worker/node metrics, replayable solution playback, smart hints, and regression coverage.
+- **Native iOS experience** — a refined SwiftUI home screen, haptics, dynamic appearance, an optional Live Puzzle Activity, and native WidgetKit surfaces.
+- **Widget parity** — Daily Zip, Quick Play, and Stats Arena widgets mirror Android's daily, shortcut, and statistics surfaces; Lock Screen accessories remain available on iOS.
 - **Daily reminders** — optional local notifications at a time selected in the device's local time zone.
 - **Achievements** — unlockable milestones for first completions, streaks, clean solves, and long-term play.
 
@@ -40,7 +41,7 @@ The solver regression exercises 100 generated boards across multiple sizes and v
 
 ## Widget setup
 
-The app and widget extension share a compact daily-progress snapshot through the App Group `group.com.amiraliyazdani.zipline`. Confirm that this App Group is enabled for both bundle identifiers in the Apple Developer account used for signing. Xcode project entitlements are included for both targets. The widget refreshes at the next midnight in `America/Los_Angeles` and opens `zipline://daily` when tapped.
+The app and widget extension share compact daily-progress and lifetime-statistics snapshots through the App Group `group.com.amiraliyazdani.zipline`. Confirm that this App Group is enabled for both bundle identifiers in the Apple Developer account used for signing. Xcode project entitlements are included for both targets. Widget deep links route to `zipline://daily` or `zipline://play`; the Quick Play widget switches to a regular puzzle after the current daily challenge is complete.
 
 The notification reminder is optional and uses the device's local time zone. It does not change the Pacific-time puzzle reset. Replaying an expired archive puzzle does not retroactively repair a daily streak; on-time completions retain their streak eligibility even when a later replay is faster.
 

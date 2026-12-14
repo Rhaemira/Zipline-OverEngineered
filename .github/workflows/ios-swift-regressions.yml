@@ -1,0 +1,126 @@
+name: iOS Swift regressions
+
+on:
+  # Push validation is reserved for main. Feature branches are validated by
+  # their pull_request event below, avoiding duplicate workflows per commit.
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+# Keep one active validation per PR. A newer PR commit supersedes an older run.
+concurrency:
+  group: ios-validation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  regressions:
+    name: Solver, daily, and widget regressions
+    runs-on: ubuntu-latest
+    container: swift:6.2
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Verify solver and worker traces
+        run: bash Scripts/verify-solver.sh
+
+      - name: Verify daily challenge identity
+        run: bash Scripts/verify-daily-challenge.sh
+
+      - name: Verify widget snapshots
+        run: bash Scripts/verify-widget-snapshot.sh
+
+  ios-validation:
+    name: Build, archive, and package iDroid IPA
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Report Xcode version
+        run: xcodebuild -version
+
+      - name: Build app and widgets for iOS Simulator
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project Zipline.xcodeproj \
+            -scheme Zipline \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/ZiplineDerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Create unsigned Release archive
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project Zipline.xcodeproj \
+            -scheme Zipline \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/Zipline-iDroid-unsigned.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            archive
+
+      - name: Ad-hoc sign app and widget extension
+        run: |
+          set -euo pipefail
+
+          ARCHIVE_APP="$RUNNER_TEMP/Zipline-iDroid-unsigned.xcarchive/Products/Applications/Zipline.app"
+          STAGE="$RUNNER_TEMP/Zipline-iDroid-stage"
+          APP="$STAGE/Payload/Zipline.app"
+          EXT="$APP/PlugIns/ZiplineWidgets.appex"
+
+          test -d "$ARCHIVE_APP"
+          test -d "$ARCHIVE_APP/PlugIns/ZiplineWidgets.appex"
+
+          mkdir -p "$STAGE/Payload"
+          ditto "$ARCHIVE_APP" "$APP"
+
+          /usr/bin/codesign \
+            --force --sign - --generate-entitlement-der \
+            --entitlements ZiplineWidgets/ZiplineWidgets.entitlements \
+            "$EXT"
+
+          /usr/bin/codesign \
+            --force --sign - --generate-entitlement-der \
+            --entitlements Zipline/Zipline.entitlements \
+            "$APP"
+
+          /usr/bin/codesign --verify --strict --verbose=2 "$EXT"
+          /usr/bin/codesign --verify --deep --strict --verbose=2 "$APP"
+
+          echo "Ad-hoc signatures verified."
+          /usr/bin/codesign -d --entitlements :- "$APP" 2>&1 || true
+          /usr/bin/codesign -d --entitlements :- "$EXT" 2>&1 || true
+
+      - name: Package IPA and checksum
+        run: |
+          set -euo pipefail
+          STAGE="$RUNNER_TEMP/Zipline-iDroid-stage"
+          OUTPUT="$RUNNER_TEMP/Zipline-iDroid.ipa"
+
+          cd "$STAGE"
+          /usr/bin/ditto -c -k --sequesterRsrc --keepParent Payload "$OUTPUT"
+          shasum -a 256 "$OUTPUT" > "$RUNNER_TEMP/Zipline-iDroid.ipa.sha256"
+
+          ls -lh "$OUTPUT" "$RUNNER_TEMP/Zipline-iDroid.ipa.sha256"
+          unzip -l "$OUTPUT" | head -40
+
+      - name: Upload iDroid IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: zipline-idroid-ipa
+          path: |
+            ${{ runner.temp }}/Zipline-iDroid.ipa
+            ${{ runner.temp }}/Zipline-iDroid.ipa.sha256
+          if-no-files-found: error
+          retention-days: 7

@@ -45,6 +45,7 @@ final class ZipSettings: ObservableObject {
         static let accent = "zip.settings.accent"
         static let appearance = "zip.settings.appearance"
         static let haptics = "zip.settings.haptics"
+        static let liveActivityEnabled = "zip.settings.liveActivityEnabled"
         static let dailyReminderEnabled = "zip.settings.dailyReminderEnabled"
         static let dailyReminderTime = "zip.settings.dailyReminderTime"
     }
@@ -59,6 +60,10 @@ final class ZipSettings: ObservableObject {
 
     @Published var hapticsEnabled: Bool {
         didSet { UserDefaults.standard.set(hapticsEnabled, forKey: Keys.haptics) }
+    }
+
+    @Published var liveActivityEnabled: Bool {
+        didSet { UserDefaults.standard.set(liveActivityEnabled, forKey: Keys.liveActivityEnabled) }
     }
 
     @Published var dailyReminderEnabled: Bool {
@@ -79,6 +84,7 @@ final class ZipSettings: ObservableObject {
             .flatMap(ZipAppearance.init(rawValue:)) ?? .system
 
         hapticsEnabled = defaults.object(forKey: Keys.haptics) as? Bool ?? true
+        liveActivityEnabled = defaults.object(forKey: Keys.liveActivityEnabled) as? Bool ?? true
         dailyReminderEnabled = defaults.object(forKey: Keys.dailyReminderEnabled) as? Bool ?? false
         dailyReminderTime = defaults.object(forKey: Keys.dailyReminderTime) as? Date
             ?? Calendar.current.date(from: DateComponents(hour: 19, minute: 0))

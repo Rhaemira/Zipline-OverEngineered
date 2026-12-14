@@ -3,6 +3,10 @@ import Foundation
 @main
 struct ZipSolverRegression {
     static func main() async throws {
+        try validateGameplayParity()
+        try validateHintFastPath()
+        try validateWorkerCountParity()
+
         var checked = 0
 
         for size in 4...8 {
@@ -28,11 +32,135 @@ struct ZipSolverRegression {
 
                 try validate(sequential.solution, for: puzzle, label: "sequential")
                 try validate(parallel.solution, for: puzzle, label: "parallel")
+                try validateTraces(sequential.metrics, for: puzzle, label: "sequential")
+                try validateTraces(parallel.metrics, for: puzzle, label: "parallel")
                 checked += 1
             }
         }
 
         print("Passed: \(checked) generated puzzles; both solver modes returned valid complete routes.")
+    }
+
+    private static func validateWorkerCountParity() throws {
+        guard ZipWorkerPool.workerCount == 4 else {
+            throw Failure(message: "workers: parallel mode must use exactly four logical workers.")
+        }
+    }
+
+    private static func validateGameplayParity() throws {
+        let start = GridPoint(row: 0, column: 0)
+        let earlyFinish = GridPoint(row: 0, column: 1)
+        let puzzle = ZipPuzzle(
+            size: 4,
+            checkpoints: [1: start, 2: earlyFinish],
+            solution: [],
+            seed: 1
+        )
+        var game = ZipGame(puzzle: puzzle)
+        guard game.move(to: start) == .accepted else {
+            throw Failure(message: "gameplay: checkpoint 1 should start the route.")
+        }
+        guard game.move(to: earlyFinish) == .rejected else {
+            throw Failure(message: "gameplay: final checkpoint was accepted before the board was filled.")
+        }
+
+        let backtrackPuzzle = ZipPuzzle(
+            size: 4,
+            checkpoints: [
+                1: GridPoint(row: 0, column: 0),
+                2: GridPoint(row: 3, column: 3)
+            ],
+            solution: [],
+            seed: 2
+        )
+        var backtrackGame = ZipGame(puzzle: backtrackPuzzle)
+        _ = backtrackGame.move(to: GridPoint(row: 0, column: 0))
+        _ = backtrackGame.move(to: GridPoint(row: 0, column: 1))
+        _ = backtrackGame.move(to: GridPoint(row: 1, column: 1))
+        guard backtrackGame.move(to: GridPoint(row: 0, column: 0)) == .backtracked,
+              backtrackGame.path == [GridPoint(row: 0, column: 0)] else {
+            throw Failure(message: "gameplay: diagonal corner-cut backtracking does not match Android.")
+        }
+    }
+
+    private static func validateHintFastPath() throws {
+        let route = [
+            GridPoint(row: 0, column: 0),
+            GridPoint(row: 0, column: 1),
+            GridPoint(row: 0, column: 2),
+            GridPoint(row: 0, column: 3),
+            GridPoint(row: 1, column: 3),
+            GridPoint(row: 1, column: 2),
+            GridPoint(row: 1, column: 1),
+            GridPoint(row: 1, column: 0),
+            GridPoint(row: 2, column: 0),
+            GridPoint(row: 2, column: 1),
+            GridPoint(row: 2, column: 2),
+            GridPoint(row: 2, column: 3),
+            GridPoint(row: 3, column: 3),
+            GridPoint(row: 3, column: 2),
+            GridPoint(row: 3, column: 1),
+            GridPoint(row: 3, column: 0)
+        ]
+        let puzzle = ZipPuzzle(
+            size: 4,
+            checkpoints: [1: route[0], 2: route[route.count - 1]],
+            solution: route,
+            seed: 91
+        )
+        let prefix = Array(route.prefix(5))
+        let hint = ZipHintEngine.makeHint(puzzle: puzzle, path: prefix)
+        let expected = [prefix[prefix.count - 1]] +
+            Array(route.dropFirst(prefix.count).prefix(ZipHintEngine.lookahead))
+        guard hint.kind == .next, hint.cells == expected else {
+            throw Failure(message: "hints: a valid solution prefix should use the immediate known-route hint.")
+        }
+    }
+
+    private static func validateTraces(
+        _ metrics: ZipSolveMetrics,
+        for puzzle: ZipPuzzle,
+        label: String
+    ) throws {
+        guard metrics.workerCount >= 1, !metrics.workerTraces.isEmpty else {
+            throw Failure(message: "\(label): worker exploration trace is missing.")
+        }
+
+        if metrics.mode == .sequential && metrics.workerCount != 1 {
+            throw Failure(message: "\(label): sequential mode must report exactly one worker.")
+        }
+
+        let workerIDs = metrics.workerTraces.map { $0.workerIndex }
+        guard Set(workerIDs).count == workerIDs.count else {
+            throw Failure(message: "\(label): worker identifiers are not unique.")
+        }
+
+        guard metrics.workerTraces.contains(where: { $0.isWinner }) else {
+            throw Failure(message: "\(label): no winning worker was identified.")
+        }
+
+        for worker in metrics.workerTraces {
+            for frame in worker.frames {
+                guard frame.count <= puzzle.cellCount,
+                      frame.allSatisfy({
+                          (0..<puzzle.size).contains($0.row) &&
+                          (0..<puzzle.size).contains($0.column)
+                      }) else {
+                    throw Failure(
+                        message: "\(label): worker \(worker.workerIndex) produced an invalid trace frame."
+                    )
+                }
+
+                for (first, second) in zip(frame, frame.dropFirst()) {
+                    guard first.isAdjacent(to: second),
+                          !puzzle.walls.contains(ZipWall(first, second)) else {
+                        throw Failure(
+                            message: "\(label): worker \(worker.workerIndex) trace crosses a wall or jumps cells."
+                        )
+                    }
+                }
+            }
+        }
     }
 
     private static func validate(

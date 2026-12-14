@@ -72,6 +72,13 @@ struct ZipSettingsView: View {
                     Toggle("Haptics", isOn: $settings.hapticsEnabled)
                 }
 
+                Section("Live Puzzle Activity") {
+                    Toggle("Live Puzzle Activity", isOn: $settings.liveActivityEnabled)
+                    Text("Show your running timer and filled-cell progress in the Dynamic Island and on the Lock Screen while you play.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
                 Section {
                     Toggle("Daily reminder", isOn: $settings.dailyReminderEnabled)
                         .onChange(of: settings.dailyReminderEnabled) { _, enabled in
@@ -116,14 +123,25 @@ struct ZipSettingsView: View {
                 }
 
                 Section("Home Screen & Lock Screen") {
-                    Label("Daily Zip widget", systemImage: "rectangle.inset.filled")
+                    Label("Daily Zip", systemImage: "rectangle.inset.filled")
                         .font(.subheadline.weight(.medium))
-                    Text("Add the Daily Zip widget to see the current puzzle number and your streak. The circular and rectangular Lock Screen variants keep your streak close at hand.")
+                    Text("See today's puzzle number, board size, difficulty, and streak. The large widget includes streak momentum; circular, rectangular, and inline Lock Screen variants are also available.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                    Label("Tap to play", systemImage: "hand.tap")
+
+                    Label("Quick Play", systemImage: "play.rectangle")
                         .font(.subheadline.weight(.medium))
-                    Text("Widgets open directly to the Daily Challenge. Add one by touching and holding your Home or Lock Screen, then choosing Edit and Add Widgets.")
+                    Text("Automatically opens the Daily Challenge until today's route is complete, then switches to Quick Play.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+
+                    Label("Stats Arena", systemImage: "chart.bar.xaxis")
+                        .font(.subheadline.weight(.medium))
+                    Text("Shows your current streak, total puzzles solved, and best time, with shortcuts to the daily puzzle and a new game.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+
+                    Text("Add a widget by touching and holding your Home or Lock Screen, choosing Edit, then Add Widgets.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
