@@ -23,6 +23,7 @@ struct ZipBoardDrawing {
     var allMarkersFilled = false
     var showsEdgeHandles = false
     var workerTraces: [ZipWorkerTrace] = []
+    var workerTraceStart: Double?
 
     var hintCells: [GridPoint] = []
     var hintTarget: GridPoint?
@@ -143,8 +144,23 @@ struct ZipBoardDrawing {
         }
 
         // Parallel worker exploration, drawn underneath the final route.
+        // Each worker replays its recorded search frames once, then holds its final path.
         for trace in workerTraces {
-            guard let frame = trace.frames.last, frame.count > 1 else { continue }
+            guard !trace.frames.isEmpty else { continue }
+
+            let frame: [GridPoint]
+            if let workerTraceStart {
+                let elapsed = max(0, time - workerTraceStart)
+                let frameIndex = min(
+                    trace.frames.count - 1,
+                    Int(elapsed * 12)
+                )
+                frame = trace.frames[frameIndex]
+            } else {
+                frame = trace.frames[trace.frames.count - 1]
+            }
+
+            guard frame.count > 1 else { continue }
             var tracePath = Path()
             tracePath.move(to: center(of: frame[0], cell: cell))
             for point in frame.dropFirst() {

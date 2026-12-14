@@ -77,6 +77,7 @@ final class ZipGameModel {
     private(set) var solveMetrics: ZipSolveMetrics?
     private(set) var revealedRoute: [GridPoint] = []
     private(set) var cachedSolutionRoute: [GridPoint] = []
+    private(set) var workerTraceStartedAt: Date?
     private(set) var liveActivityEnabled = true
 
     var lastResult: ZipResult?
@@ -367,6 +368,13 @@ final class ZipGameModel {
 
     private func playSolution(_ solution: [GridPoint]) async {
         guard !solution.isEmpty else { return }
+
+        if solutionSpeed == .instant || solveMetrics?.workerTraces.isEmpty != false {
+            workerTraceStartedAt = nil
+        } else {
+            workerTraceStartedAt = .now
+        }
+
         if solutionSpeed == .instant {
             revealedRoute = solution
             return
@@ -390,6 +398,7 @@ final class ZipGameModel {
         solveMetrics = nil
         revealedRoute = []
         cachedSolutionRoute = []
+        workerTraceStartedAt = nil
     }
 
     // MARK: - Hints

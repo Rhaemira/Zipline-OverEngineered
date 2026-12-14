@@ -77,6 +77,7 @@ struct ZipBoardView: View {
                         drawing.workerTraces = model.isShowingSolution
                             ? (model.solveMetrics?.workerTraces ?? [])
                             : []
+                        drawing.workerTraceStart = model.workerTraceStartedAt?.timeIntervalSinceReferenceDate
                         drawing.rainbow = model.isShowingSolution
                         drawing.showsHead = !model.isShowingSolution
                         drawing.allMarkersFilled = model.isShowingSolution || model.isComplete
