@@ -674,7 +674,7 @@ nonisolated enum ZipBoardRecognitionService {
                         let bottom = refinedBox.bottom + bottomDelta
                         let boardHeight = bottom - top
                         guard top >= 0, bottom <= height,
-                              abs(boardHeight - boardWidth) <= Double(boardWidth) * 0.06 else {
+                              Double(abs(boardHeight - boardWidth)) <= Double(boardWidth) * 0.06 else {
                             continue
                         }
                         let score = scoreCandidate(
