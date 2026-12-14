@@ -84,16 +84,33 @@ struct ZipSolverRegression {
     }
 
     private static func validateHintFastPath() throws {
-        let puzzle = ZipPuzzle.generate(
+        let route = [
+            GridPoint(row: 0, column: 0),
+            GridPoint(row: 0, column: 1),
+            GridPoint(row: 0, column: 2),
+            GridPoint(row: 0, column: 3),
+            GridPoint(row: 1, column: 3),
+            GridPoint(row: 1, column: 2),
+            GridPoint(row: 1, column: 1),
+            GridPoint(row: 1, column: 0),
+            GridPoint(row: 2, column: 0),
+            GridPoint(row: 2, column: 1),
+            GridPoint(row: 2, column: 2),
+            GridPoint(row: 2, column: 3),
+            GridPoint(row: 3, column: 3),
+            GridPoint(row: 3, column: 2),
+            GridPoint(row: 3, column: 1),
+            GridPoint(row: 3, column: 0)
+        ]
+        let puzzle = ZipPuzzle(
             size: 4,
-            difficulty: .easy,
-            seed: 91,
-            wallsEnabled: true,
-            deterministicBudget: true
+            checkpoints: [1: route[0], 2: route[route.count - 1]],
+            solution: route,
+            seed: 91
         )
-        let prefix = Array(puzzle.solution.prefix(5))
+        let prefix = Array(route.prefix(5))
         let hint = ZipHintEngine.makeHint(puzzle: puzzle, path: prefix)
-        let expected = Array(puzzle.solution.prefix(min(puzzle.solution.count, prefix.count + ZipHintEngine.lookahead)))
+        let expected = Array(route.prefix(prefix.count + ZipHintEngine.lookahead))
         guard hint.kind == .next, hint.cells == expected else {
             throw Failure(message: "hints: a valid solution prefix should use the immediate known-route hint.")
         }
