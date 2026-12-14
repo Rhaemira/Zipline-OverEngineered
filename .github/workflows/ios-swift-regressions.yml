@@ -48,26 +48,26 @@ jobs:
       - name: Build app and widgets for iOS Simulator
         run: |
           set -euo pipefail
-          xcodebuild \\
-            -project Zipline.xcodeproj \\
-            -scheme Zipline \\
-            -configuration Debug \\
-            -destination 'generic/platform=iOS Simulator' \\
-            -derivedDataPath "$RUNNER_TEMP/ZiplineDerivedData" \\
-            CODE_SIGNING_ALLOWED=NO \\
+          xcodebuild \
+            -project Zipline.xcodeproj \
+            -scheme Zipline \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/ZiplineDerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
             build
 
       - name: Create unsigned Release archive
         run: |
           set -euo pipefail
-          xcodebuild \\
-            -project Zipline.xcodeproj \\
-            -scheme Zipline \\
-            -configuration Release \\
-            -destination 'generic/platform=iOS' \\
-            -archivePath "$RUNNER_TEMP/Zipline-iDroid-unsigned.xcarchive" \\
-            CODE_SIGNING_ALLOWED=NO \\
-            CODE_SIGNING_REQUIRED=NO \\
+          xcodebuild \
+            -project Zipline.xcodeproj \
+            -scheme Zipline \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/Zipline-iDroid-unsigned.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
             archive
 
       - name: Ad-hoc sign app and widget extension
@@ -85,14 +85,14 @@ jobs:
           mkdir -p "$STAGE/Payload"
           ditto "$ARCHIVE_APP" "$APP"
 
-          /usr/bin/codesign \\
-            --force --sign - --generate-entitlement-der \\
-            --entitlements ZiplineWidgets/ZiplineWidgets.entitlements \\
+          /usr/bin/codesign \
+            --force --sign - --generate-entitlement-der \
+            --entitlements ZiplineWidgets/ZiplineWidgets.entitlements \
             "$EXT"
 
-          /usr/bin/codesign \\
-            --force --sign - --generate-entitlement-der \\
-            --entitlements Zipline/Zipline.entitlements \\
+          /usr/bin/codesign \
+            --force --sign - --generate-entitlement-der \
+            --entitlements Zipline/Zipline.entitlements \
             "$APP"
 
           /usr/bin/codesign --verify --strict --verbose=2 "$EXT"
