@@ -321,7 +321,7 @@ final class ZipGameModel {
 
         solutionTask = Task {
             do {
-                let (solution, metrics): ([GridPoint], ZipSolveMetrics) = try await Task.detached(priority: .userInitiated) {
+                let solverTask = Task.detached(priority: .userInitiated) {
                     switch mode {
                     case .parallel:
                         return try await ZipSolver.solveParallel(
@@ -336,7 +336,13 @@ final class ZipGameModel {
                             walls: snapshotPuzzle.walls
                         )
                     }
-                }.value
+                }
+
+                let (solution, metrics): ([GridPoint], ZipSolveMetrics) = try await withTaskCancellationHandler {
+                    try await solverTask.value
+                } onCancel: {
+                    solverTask.cancel()
+                }
 
                 guard !Task.isCancelled, phase == .peekingSolution else { return }
 
