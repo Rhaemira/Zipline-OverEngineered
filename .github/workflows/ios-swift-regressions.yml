@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-      - "sync/**"
   pull_request:
     branches:
       - main
@@ -27,3 +26,25 @@ jobs:
 
       - name: Verify widget snapshots
         run: bash Scripts/verify-widget-snapshot.sh
+
+  ios-build:
+    name: Build iOS app and WidgetKit extension
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Report Xcode version
+        run: xcodebuild -version
+
+      - name: Build app and widgets for iOS Simulator
+        run: |
+          xcodebuild \
+            -project Zipline.xcodeproj \
+            -scheme Zipline \
+            -configuration Debug \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/ZiplineDerivedData" \
+            CODE_SIGNING_ALLOWED=NO \
+            build
