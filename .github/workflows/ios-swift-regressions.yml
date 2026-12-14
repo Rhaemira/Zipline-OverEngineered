@@ -1,14 +1,20 @@
 name: iOS Swift regressions
 
 on:
+  # Push validation is reserved for main. Feature branches are validated by
+  # their pull_request event below, avoiding duplicate workflows per commit.
   push:
     branches:
       - main
-      - sync/android-ios-feature-parity
   pull_request:
     branches:
       - main
   workflow_dispatch:
+
+# Keep one active validation per PR. A newer PR commit supersedes an older run.
+concurrency:
+  group: ios-validation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   regressions:
@@ -28,10 +34,10 @@ jobs:
       - name: Verify widget snapshots
         run: bash Scripts/verify-widget-snapshot.sh
 
-  ios-build:
-    name: Build iOS app and WidgetKit extension
+  ios-validation:
+    name: Build, archive, and package iDroid IPA
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -41,37 +47,27 @@ jobs:
 
       - name: Build app and widgets for iOS Simulator
         run: |
-          xcodebuild \
-            -project Zipline.xcodeproj \
-            -scheme Zipline \
-            -configuration Debug \
-            -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath "$RUNNER_TEMP/ZiplineDerivedData" \
-            CODE_SIGNING_ALLOWED=NO \
+          set -euo pipefail
+          xcodebuild \\
+            -project Zipline.xcodeproj \\
+            -scheme Zipline \\
+            -configuration Debug \\
+            -destination 'generic/platform=iOS Simulator' \\
+            -derivedDataPath "$RUNNER_TEMP/ZiplineDerivedData" \\
+            CODE_SIGNING_ALLOWED=NO \\
             build
-
-  idroid-ipa:
-    name: Package ad-hoc IPA for iDroid
-    runs-on: macos-latest
-    timeout-minutes: 45
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Report Xcode version
-        run: xcodebuild -version
 
       - name: Create unsigned Release archive
         run: |
           set -euo pipefail
-          xcodebuild \
-            -project Zipline.xcodeproj \
-            -scheme Zipline \
-            -configuration Release \
-            -destination 'generic/platform=iOS' \
-            -archivePath "$RUNNER_TEMP/Zipline-iDroid-unsigned.xcarchive" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
+          xcodebuild \\
+            -project Zipline.xcodeproj \\
+            -scheme Zipline \\
+            -configuration Release \\
+            -destination 'generic/platform=iOS' \\
+            -archivePath "$RUNNER_TEMP/Zipline-iDroid-unsigned.xcarchive" \\
+            CODE_SIGNING_ALLOWED=NO \\
+            CODE_SIGNING_REQUIRED=NO \\
             archive
 
       - name: Ad-hoc sign app and widget extension
@@ -89,14 +85,14 @@ jobs:
           mkdir -p "$STAGE/Payload"
           ditto "$ARCHIVE_APP" "$APP"
 
-          /usr/bin/codesign \
-            --force --sign - --generate-entitlement-der \
-            --entitlements ZiplineWidgets/ZiplineWidgets.entitlements \
+          /usr/bin/codesign \\
+            --force --sign - --generate-entitlement-der \\
+            --entitlements ZiplineWidgets/ZiplineWidgets.entitlements \\
             "$EXT"
 
-          /usr/bin/codesign \
-            --force --sign - --generate-entitlement-der \
-            --entitlements Zipline/Zipline.entitlements \
+          /usr/bin/codesign \\
+            --force --sign - --generate-entitlement-der \\
+            --entitlements Zipline/Zipline.entitlements \\
             "$APP"
 
           /usr/bin/codesign --verify --strict --verbose=2 "$EXT"
