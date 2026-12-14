@@ -110,7 +110,8 @@ struct ZipSolverRegression {
         )
         let prefix = Array(route.prefix(5))
         let hint = ZipHintEngine.makeHint(puzzle: puzzle, path: prefix)
-        let expected = Array(route.prefix(prefix.count + ZipHintEngine.lookahead))
+        let expected = [prefix[prefix.count - 1]] +
+            Array(route.dropFirst(prefix.count).prefix(ZipHintEngine.lookahead))
         guard hint.kind == .next, hint.cells == expected else {
             throw Failure(message: "hints: a valid solution prefix should use the immediate known-route hint.")
         }
